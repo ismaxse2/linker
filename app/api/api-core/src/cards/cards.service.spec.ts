@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it } from '@jest/globals';
+import { Test, TestingModule } from '@nestjs/testing';
+import { CardsService } from './cards.service';
+import { CardsRepository } from './repositories/cards.repository';
+import { InMemoryCardsRepository } from './repositories/in-memory-cards.repository';
+import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+
+describe('CardsService', () => {
+  let service: CardsService;
+
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        CardsService,
+        {
+          provide: CardsRepository,
+          useClass: InMemoryCardsRepository,
+        },
+      ],
+    }).compile();
+
+    service = module.get<CardsService>(CardsService);
+  });
+
+  it('should be defined', () => {
+    expect(service).toBeDefined();
+  });
+
+  it('should create a card', async () => {
+    const card = await service.create('user-id', {
+      name: 'Первая',
+    });
+
+    expect(card.name).toBe('Первая');
+    expect(card.userId).toBe('user-id');
+    expect(card.id).toBeDefined();
+    expect(card.publicId).toBeDefined();
+    expect(card.createdAt).toBeInstanceOf(Date);
+  });
+
+  it('should reject creating more than three cards', async () => {
+    await service.create('user-id', { name: 'Первая' });
+    await service.create('user-id', { name: 'Вторая' });
+    await service.create('user-id', { name: 'Третья' });
+
+    await expect(
+      service.create('user-id', { name: 'Четвёртая' }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('should find all cards for a user', async () => {
+    await service.create('user-id', { name: 'Первая' });
+    await service.create('user-id', { name: 'Вторая' });
+
+    const cards = await service.findAll('user-id');
+
+    expect(cards).toHaveLength(2);
+    expect(cards.map((card) => card.name)).toEqual(
+      expect.arrayContaining(['Первая', 'Вторая']),
+    );
+  });
+
+  it('should return only cards belonging to the user', async () => {
+    await service.create('user-1', { name: 'Первая' });
+    await service.create('user-2', { name: 'Чужая' });
+
+    const cards = await service.findAll('user-1');
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0].name).toBe('Первая');
+  });
+
+  it('should return an empty array when user has no cards', async () => {
+    const cards = await service.findAll('user-id');
+
+    expect(cards).toEqual([]);
+  });
+
+  it('should find a card by publicId', async () => {
+    const createdCard = await service.create('user-id', { name: 'Первая' });
+
+    const foundCard = await service.findByPublicId(createdCard.publicId);
+
+    expect(foundCard.id).toBe(createdCard.id);
+    expect(foundCard.name).toBe(createdCard.name);
+  });
+
+  it('should throw NotFoundException when card is not found by publicId', async () => {
+    await expect(
+      service.findByPublicId('non-existent-public-id'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('should find a card by id', async () => {
+    const createdCard = await service.create('user-id', { name: 'Первая' });
+
+    const foundCard = await service.findById(createdCard.id);
+
+    expect(foundCard.id).toBe(createdCard.id);
+    expect(foundCard.name).toBe(createdCard.name);
+  });
+
+  it('should throw NotFoundException when card is not found by id', async () => {
+    await expect(service.findById('non-existent-id')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('should update a card', async () => {
+    const createdCard = await service.create('user-id', { name: 'Первая' });
+
+    const updatedCard = await service.update('user-id', createdCard.id, {
+      name: 'Обновлённая',
+    });
+
+    expect(updatedCard.id).toBe(createdCard.id);
+    expect(updatedCard.name).toBe('Обновлённая');
+    expect(updatedCard.userId).toBe('user-id');
+    expect(updatedCard.publicId).toBe(createdCard.publicId);
+  });
+
+  it('should throw NotFoundException when updating a non-existent card', async () => {
+    await expect(
+      service.update('user-id', 'non-existent-id', { name: 'Обновлённая' }),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('should throw ForbiddenException when updating a card that does not belong to the user', async () => {
+    const createdCard = await service.create('user-1', { name: 'Первая' });
+
+    await expect(
+      service.update('user-2', createdCard.id, { name: 'Обновлённая' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    const unchangedCard = await service.findById(createdCard.id);
+
+    expect(unchangedCard.name).toBe('Первая');
+  });
+
+  it('should remove a card', async () => {
+    const createdCard = await service.create('user-id', { name: 'Первая' });
+
+    await service.remove('user-id', createdCard.id);
+
+    await expect(service.findById(createdCard.id)).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('should throw NotFoundException when removing a non-existent card', async () => {
+    await expect(service.remove('user-id', 'non-existent-id')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('should throw ForbiddenException when removing a card that does not belong to the user', async () => {
+    const createdCard = await service.create('user-1', { name: 'Первая' });
+
+    await expect(service.remove('user-2', createdCard.id)).rejects.toThrow(
+      ForbiddenException,
+    );
+
+    const existingCard = await service.findById(createdCard.id);
+    expect(existingCard).toBeDefined();
+  });
+
+  it('should find a card that belongs to the user', async () => {
+    const createdCard = await service.create('user-1', { name: 'Первая' });
+
+    const foundCard = await service.findOne('user-1', createdCard.id);
+
+    expect(foundCard.id).toBe(createdCard.id);
+  });
+
+  it('should throw NotFoundException when card does not exist', async () => {
+    await expect(service.findOne('user-1', 'non-existent-id')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('should throw ForbiddenException when card belongs to another user', async () => {
+    const createdCard = await service.create('user-1', { name: 'Первая' });
+
+    await expect(service.findOne('user-2', createdCard.id)).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+});
