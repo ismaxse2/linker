@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: linker-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: linker
+      POSTGRES_PASSWORD: linker
+      POSTGRES_DB: linker
+    ports:
+      - "5432:5432"
+    volumes:
+      - linker-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  linker-postgres-data:

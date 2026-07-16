@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
 import { CardsService } from './cards.service';
 import { CardsController } from './cards.controller';
-import { InMemoryCardsRepository } from './repositories/in-memory-cards.repository';
 import { CardsRepository } from './repositories/cards.repository';
+import { PrismaCardsRepository } from './repositories/prisma-cards.repository';
 
 @Module({
   controllers: [CardsController],
@@ -10,7 +10,7 @@ import { CardsRepository } from './repositories/cards.repository';
     CardsService,
     {
       provide: CardsRepository,
-      useClass: InMemoryCardsRepository,
+      useClass: PrismaCardsRepository,
     },
   ],
 })
