@@ -13,5 +13,6 @@ import { PrismaCardsRepository } from './repositories/prisma-cards.repository';
       useClass: PrismaCardsRepository,
     },
   ],
+  exports: [CardsRepository],
 })
 export class CardsModule {}

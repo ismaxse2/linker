@@ -4,6 +4,7 @@ import { AppService } from './app.service';
 import { CardsModule } from './cards/cards.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ConfigModule } from '@nestjs/config/dist/config.module';
+import { CardBlocksModule } from './card-blocks/card-blocks.module';
 
 @Module({
   imports: [
@@ -12,6 +13,7 @@ import { ConfigModule } from '@nestjs/config/dist/config.module';
     }),
     PrismaModule,
     CardsModule,
+    CardBlocksModule,
   ],
   controllers: [AppController],
   providers: [AppService],

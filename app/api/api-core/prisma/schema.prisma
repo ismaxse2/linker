@@ -4,8 +4,8 @@
 // Get a free hosted Postgres database in seconds: `npx create-db`
 
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
   moduleFormat = "cjs"
 }
 
@@ -13,6 +13,12 @@ datasource db {
   provider = "postgresql"
 }
 
+enum CardBlockType {
+  AVATAR
+  TEXT
+  BUTTON
+  DIVIDER
+}
 
 model Card {
   id        String   @id @default(uuid())
@@ -21,6 +27,21 @@ model Card {
   name      String
   createdAt DateTime @default(now()) @map("created_at")
 
+  blocks CardBlock[]
+
   @@index([userId])
   @@map("cards")
+}
+
+model CardBlock {
+  id       String        @id @default(uuid())
+  cardId   String        @map("card_id")
+  type     CardBlockType
+  position Int
+  data     Json
+
+  card Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@index([cardId, position])
+  @@map("card_blocks")
 }
