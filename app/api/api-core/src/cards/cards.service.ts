@@ -7,14 +7,18 @@ import {
 import { CreateCardDto } from './dto/create-card.dto';
 import { UpdateCardDto } from './dto/update-card.dto';
 import { CardsRepository } from './repositories/cards.repository';
-import { Card } from './entities/card.entity';
+import { Card, CardWithBlocks } from './entities/card.entity';
 import { randomBytes } from 'node:crypto';
+import { CardBlocksRepository } from '../card-blocks/repositories/card-blocks.repository';
 
 const MAX_CARDS_PER_USER = 3;
 
 @Injectable()
 export class CardsService {
-  constructor(private readonly cardsRepository: CardsRepository) {}
+  constructor(
+    private readonly cardsRepository: CardsRepository,
+    private readonly cardBlocksRepository: CardBlocksRepository,
+  ) {}
 
   async create(userId: string, createCardDto: CreateCardDto): Promise<Card> {
     const cardsCount = await this.cardsRepository.countByUserId(userId);
@@ -50,14 +54,19 @@ export class CardsService {
     return card;
   }
 
-  async findByPublicId(publicId: string): Promise<Card> {
+  async findByPublicId(publicId: string): Promise<CardWithBlocks> {
     const card = await this.cardsRepository.findByPublicId(publicId);
 
     if (!card) {
       throw new NotFoundException('Card not found');
     }
 
-    return card;
+    const blocks = await this.cardBlocksRepository.findByCardId(card.id);
+
+    return {
+      ...card,
+      blocks,
+    };
   }
 
   async findById(id: string): Promise<Card> {

@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
-import { CardsService } from './cards.service';
+
+import { CardBlocksRepository } from '../card-blocks/repositories/card-blocks.repository';
+import { PrismaCardBlocksRepository } from '../card-blocks/repositories/prisma-card-blocks.repository';
 import { CardsController } from './cards.controller';
+import { CardsService } from './cards.service';
 import { CardsRepository } from './repositories/cards.repository';
 import { PrismaCardsRepository } from './repositories/prisma-cards.repository';
 
@@ -11,6 +14,10 @@ import { PrismaCardsRepository } from './repositories/prisma-cards.repository';
     {
       provide: CardsRepository,
       useClass: PrismaCardsRepository,
+    },
+    {
+      provide: CardBlocksRepository,
+      useClass: PrismaCardBlocksRepository,
     },
   ],
   exports: [CardsRepository],

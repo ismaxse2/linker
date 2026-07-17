@@ -8,9 +8,14 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { InMemoryCardBlocksRepository } from '../card-blocks/repositories/in-memory-card-blocks.repository';
+import { CardBlocksRepository } from '../card-blocks/repositories/card-blocks.repository';
+import { CardBlockType } from '../generated/prisma/enums';
+import { TextBlockVariant } from '../card-blocks/entities/card-block-data.types';
 
 describe('CardsService', () => {
   let service: CardsService;
+  let cardBlocksRepository: InMemoryCardBlocksRepository;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -20,10 +25,17 @@ describe('CardsService', () => {
           provide: CardsRepository,
           useClass: InMemoryCardsRepository,
         },
+        {
+          provide: CardBlocksRepository,
+          useClass: InMemoryCardBlocksRepository,
+        },
       ],
     }).compile();
 
     service = module.get<CardsService>(CardsService);
+
+    cardBlocksRepository =
+      module.get<InMemoryCardBlocksRepository>(CardBlocksRepository);
   });
 
   it('should be defined', () => {
@@ -80,13 +92,42 @@ describe('CardsService', () => {
     expect(cards).toEqual([]);
   });
 
-  it('should find a card by publicId', async () => {
-    const createdCard = await service.create('user-id', { name: 'Первая' });
+  it('should find a card by publicId with blocks', async () => {
+    const createdCard = await service.create('user-id', {
+      name: 'Первая',
+    });
+
+    await cardBlocksRepository.create({
+      cardId: createdCard.id,
+      type: CardBlockType.TEXT,
+      position: 0,
+      data: {
+        text: 'Обо мне',
+        variant: TextBlockVariant.BODY,
+      },
+    });
 
     const foundCard = await service.findByPublicId(createdCard.publicId);
 
     expect(foundCard.id).toBe(createdCard.id);
     expect(foundCard.name).toBe(createdCard.name);
+
+    expect(foundCard.blocks).toHaveLength(1);
+    expect(foundCard.blocks[0].type).toBe(CardBlockType.TEXT);
+    expect(foundCard.blocks[0].data).toEqual({
+      text: 'Обо мне',
+      variant: TextBlockVariant.BODY,
+    });
+  });
+
+  it('should return an empty blocks array when public card has no blocks', async () => {
+    const createdCard = await service.create('user-id', {
+      name: 'Первая',
+    });
+
+    const foundCard = await service.findByPublicId(createdCard.publicId);
+
+    expect(foundCard.blocks).toEqual([]);
   });
 
   it('should throw NotFoundException when card is not found by publicId', async () => {
