@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-
 import { randomUUID } from 'node:crypto';
+
+import { Card } from '../entities/card.entity';
 import {
   CardsRepository,
   CreateCardData,
@@ -8,31 +9,38 @@ import {
   UpdateCardData,
   UpdateCardProfileData,
 } from './cards.repository';
-import { Card } from '../entities/card.entity';
 
 @Injectable()
 export class InMemoryCardsRepository extends CardsRepository {
   private readonly cards: Card[] = [];
 
-  async countByUserId(userId: string): Promise<number> {
-    return this.cards.filter((card) => card.userId === userId).length;
+  countByUserId(userId: string): Promise<number> {
+    const count = this.cards.filter((card) => card.userId === userId).length;
+
+    return Promise.resolve(count);
   }
 
-  async findAllByUserId(userId: string): Promise<Card[]> {
-    return this.cards
+  findAllByUserId(userId: string): Promise<Card[]> {
+    const cards = this.cards
       .filter((card) => card.userId === userId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    return Promise.resolve(cards);
   }
 
-  async findByPublicId(publicId: string): Promise<Card | null> {
-    return this.cards.find((card) => card.publicId === publicId) ?? null;
+  findByPublicId(publicId: string): Promise<Card | null> {
+    const card = this.cards.find((item) => item.publicId === publicId) ?? null;
+
+    return Promise.resolve(card);
   }
 
-  async findById(id: string): Promise<Card | null> {
-    return this.cards.find((card) => card.id === id) ?? null;
+  findById(id: string): Promise<Card | null> {
+    const card = this.cards.find((item) => item.id === id) ?? null;
+
+    return Promise.resolve(card);
   }
 
-  async create(data: CreateCardData): Promise<Card> {
+  create(data: CreateCardData): Promise<Card> {
     const card: Card = {
       id: randomUUID(),
       publicId: data.publicId,
@@ -46,26 +54,26 @@ export class InMemoryCardsRepository extends CardsRepository {
 
     this.cards.push(card);
 
-    return card;
+    return Promise.resolve(card);
   }
 
   async update(id: string, data: UpdateCardData): Promise<Card | null> {
     const card = await this.findById(id);
+
     if (!card) {
       return null;
     }
+
     Object.assign(card, data);
+
     return card;
   }
 
-  async updateProfile(
-    id: string,
-    data: UpdateCardProfileData,
-  ): Promise<Card | null> {
+  updateProfile(id: string, data: UpdateCardProfileData): Promise<Card | null> {
     const card = this.cards.find((item) => item.id === id);
 
     if (!card) {
-      return null;
+      return Promise.resolve(null);
     }
 
     if (data.title !== undefined) {
@@ -76,30 +84,30 @@ export class InMemoryCardsRepository extends CardsRepository {
       card.subtitle = data.subtitle;
     }
 
-    return card;
+    return Promise.resolve(card);
   }
 
-  async updateAvatar(
-    id: string,
-    data: UpdateCardAvatarData,
-  ): Promise<Card | null> {
+  updateAvatar(id: string, data: UpdateCardAvatarData): Promise<Card | null> {
     const card = this.cards.find((item) => item.id === id);
 
     if (!card) {
-      return null;
+      return Promise.resolve(null);
     }
 
     card.avatarKey = data.avatarKey;
 
-    return card;
+    return Promise.resolve(card);
   }
 
-  async delete(id: string): Promise<boolean> {
+  delete(id: string): Promise<boolean> {
     const index = this.cards.findIndex((card) => card.id === id);
+
     if (index === -1) {
-      return false;
+      return Promise.resolve(false);
     }
+
     this.cards.splice(index, 1);
-    return true;
+
+    return Promise.resolve(true);
   }
 }

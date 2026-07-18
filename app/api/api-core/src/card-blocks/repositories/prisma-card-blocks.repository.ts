@@ -39,7 +39,7 @@ export class PrismaCardBlocksRepository extends CardBlocksRepository {
       },
     });
 
-    return blocks.map(CardBlockMapper.toDomain);
+    return blocks.map((block) => CardBlockMapper.toDomain(block));
   }
 
   async findById(id: string): Promise<CardBlock | null> {

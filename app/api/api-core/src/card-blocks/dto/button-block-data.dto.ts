@@ -8,31 +8,32 @@ import {
 } from 'class-validator';
 
 import { ButtonIcon, ButtonType } from '../entities/card-block-data.types';
+import { trimString } from '../../common/transforms/trim-string.transform';
 
 export class ButtonBlockDataDto {
   @IsEnum(ButtonType)
   buttonType!: ButtonType;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   @MaxLength(80)
   title!: string;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trimString)
   @IsString()
   @MaxLength(250)
   subtitle?: string;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   @MaxLength(1000)
   value!: string;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trimString)
   @IsString()
   @MaxLength(1000)
   message?: string;

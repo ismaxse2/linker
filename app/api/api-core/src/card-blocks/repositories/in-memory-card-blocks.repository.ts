@@ -1,18 +1,18 @@
 import { Injectable } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 
+import { CardBlockData } from '../entities/card-block-data.types';
+import { CardBlock } from '../entities/card-block.entity';
 import {
   CardBlocksRepository,
   CreateCardBlockData,
 } from './card-blocks.repository';
-import { CardBlock } from '../entities/card-block.entity';
-import { CardBlockData } from '../entities/card-block-data.types';
 
 @Injectable()
 export class InMemoryCardBlocksRepository extends CardBlocksRepository {
   private readonly blocks: CardBlock[] = [];
 
-  async create(data: CreateCardBlockData): Promise<CardBlock> {
+  create(data: CreateCardBlockData): Promise<CardBlock> {
     const block: CardBlock = {
       id: randomUUID(),
       cardId: data.cardId,
@@ -23,41 +23,45 @@ export class InMemoryCardBlocksRepository extends CardBlocksRepository {
 
     this.blocks.push(block);
 
-    return block;
+    return Promise.resolve(block);
   }
 
-  async findByCardId(cardId: string): Promise<CardBlock[]> {
-    return this.blocks
+  findByCardId(cardId: string): Promise<CardBlock[]> {
+    const blocks = this.blocks
       .filter((block) => block.cardId === cardId)
       .sort((a, b) => a.position - b.position);
+
+    return Promise.resolve(blocks);
   }
 
-  async findById(id: string): Promise<CardBlock | null> {
-    return this.blocks.find((block) => block.id === id) ?? null;
+  findById(id: string): Promise<CardBlock | null> {
+    const block = this.blocks.find((item) => item.id === id) ?? null;
+
+    return Promise.resolve(block);
   }
 
-  async update(id: string, data: CardBlockData): Promise<CardBlock | null> {
+  update(id: string, data: CardBlockData): Promise<CardBlock | null> {
     const block = this.blocks.find((item) => item.id === id);
 
     if (!block) {
-      return null;
+      return Promise.resolve(null);
     }
 
     block.data = data;
 
-    return block;
+    return Promise.resolve(block);
   }
 
-  async remove(id: string): Promise<boolean> {
+  remove(id: string): Promise<boolean> {
     const index = this.blocks.findIndex((block) => block.id === id);
 
     if (index === -1) {
-      return false;
+      return Promise.resolve(false);
     }
 
     this.blocks.splice(index, 1);
 
-    return true;
+    return Promise.resolve(true);
   }
 
   async normalizePositions(cardId: string): Promise<void> {

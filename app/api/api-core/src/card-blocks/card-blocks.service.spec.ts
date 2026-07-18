@@ -2,12 +2,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { CardBlocksService } from './card-blocks.service';
 import { InMemoryCardBlocksRepository } from './repositories/in-memory-card-blocks.repository';
 import { InMemoryCardsRepository } from '../cards/repositories/in-memory-cards.repository';
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
   DividerBlockVariant,
   TextBlockVariant,

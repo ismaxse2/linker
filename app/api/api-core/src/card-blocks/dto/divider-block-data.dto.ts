@@ -8,6 +8,7 @@ import {
 } from 'class-validator';
 
 import { DividerBlockVariant } from '../entities/card-block-data.types';
+import { trimString } from '../../common/transforms/trim-string.transform';
 
 export class DividerBlockDataDto {
   @IsEnum(DividerBlockVariant)
@@ -17,7 +18,7 @@ export class DividerBlockDataDto {
     (dto: DividerBlockDataDto) =>
       dto.variant === DividerBlockVariant.LINE_WITH_TEXT,
   )
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   @MaxLength(80)
