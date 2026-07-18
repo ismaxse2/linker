@@ -6,10 +6,13 @@ import {
 } from '@nestjs/common';
 import { CreateCardDto } from './dto/create-card.dto';
 import { UpdateCardDto } from './dto/update-card.dto';
+import { UpdateCardProfileDto } from './dto/update-card-profile.dto';
 import { CardsRepository } from './repositories/cards.repository';
 import { Card, CardWithBlocks } from './entities/card.entity';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { CardBlocksRepository } from '../card-blocks/repositories/card-blocks.repository';
+import { ImageProcessorService } from '../images/image-processor.service';
+import { StorageService } from '../storage/storage.service';
 
 const MAX_CARDS_PER_USER = 3;
 
@@ -18,6 +21,8 @@ export class CardsService {
   constructor(
     private readonly cardsRepository: CardsRepository,
     private readonly cardBlocksRepository: CardBlocksRepository,
+    private readonly imageProcessor: ImageProcessorService,
+    private readonly storageService: StorageService,
   ) {}
 
   async create(userId: string, createCardDto: CreateCardDto): Promise<Card> {
@@ -99,6 +104,106 @@ export class CardsService {
     if (!updatedCard) {
       throw new NotFoundException('Card not found');
     }
+
+    return updatedCard;
+  }
+
+  async updateProfile(
+    id: string,
+    userId: string,
+    dto: UpdateCardProfileDto,
+  ): Promise<Card> {
+    const card = await this.cardsRepository.findById(id);
+
+    if (!card) {
+      throw new NotFoundException('Card not found');
+    }
+
+    if (card.userId !== userId) {
+      throw new ForbiddenException('You cannot update this card');
+    }
+
+    const updatedCard = await this.cardsRepository.updateProfile(id, {
+      title: dto.title === '' ? null : dto.title,
+      subtitle: dto.subtitle === '' ? null : dto.subtitle,
+    });
+
+    if (!updatedCard) {
+      throw new NotFoundException('Card not found');
+    }
+
+    return updatedCard;
+  }
+
+  async updateAvatar(
+    id: string,
+    userId: string,
+    fileBuffer: Buffer,
+  ): Promise<Card> {
+    const card = await this.cardsRepository.findById(id);
+
+    if (!card) {
+      throw new NotFoundException('Card not found');
+    }
+
+    if (card.userId !== userId) {
+      throw new ForbiddenException('You cannot update this card');
+    }
+
+    const processedImage = await this.imageProcessor.processAvatar(fileBuffer);
+
+    const avatarKey = `avatars/${card.id}/${randomUUID()}.${processedImage.extension}`;
+
+    const oldAvatarKey = card.avatarKey;
+
+    await this.storageService.upload({
+      key: avatarKey,
+      buffer: processedImage.buffer,
+      contentType: processedImage.mimeType,
+    });
+
+    const updatedCard = await this.cardsRepository.updateAvatar(id, {
+      avatarKey,
+    });
+
+    if (!updatedCard) {
+      await this.storageService.remove(avatarKey);
+      throw new NotFoundException('Card not found');
+    }
+
+    if (oldAvatarKey) {
+      await this.storageService.remove(oldAvatarKey);
+    }
+
+    return updatedCard;
+  }
+
+  async removeAvatar(id: string, userId: string): Promise<Card> {
+    const card = await this.cardsRepository.findById(id);
+
+    if (!card) {
+      throw new NotFoundException('Card not found');
+    }
+
+    if (card.userId !== userId) {
+      throw new ForbiddenException('You cannot update this card');
+    }
+
+    if (!card.avatarKey) {
+      return card;
+    }
+
+    const oldAvatarKey = card.avatarKey;
+
+    const updatedCard = await this.cardsRepository.updateAvatar(id, {
+      avatarKey: null,
+    });
+
+    if (!updatedCard) {
+      throw new NotFoundException('Card not found');
+    }
+
+    await this.storageService.remove(oldAvatarKey);
 
     return updatedCard;
   }

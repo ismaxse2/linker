@@ -5,6 +5,9 @@ export class Card {
   publicId!: string;
   userId!: string;
   name!: string;
+  title!: string | null;
+  subtitle!: string | null;
+  avatarKey!: string | null;
   createdAt!: Date;
 }
 

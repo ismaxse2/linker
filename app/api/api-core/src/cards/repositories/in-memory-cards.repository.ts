@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 import {
   CardsRepository,
   CreateCardData,
+  UpdateCardAvatarData,
   UpdateCardData,
+  UpdateCardProfileData,
 } from './cards.repository';
 import { Card } from '../entities/card.entity';
 
@@ -36,9 +38,14 @@ export class InMemoryCardsRepository extends CardsRepository {
       publicId: data.publicId,
       userId: data.userId,
       name: data.name,
+      title: null,
+      subtitle: null,
+      avatarKey: null,
       createdAt: new Date(),
     };
+
     this.cards.push(card);
+
     return card;
   }
 
@@ -48,6 +55,42 @@ export class InMemoryCardsRepository extends CardsRepository {
       return null;
     }
     Object.assign(card, data);
+    return card;
+  }
+
+  async updateProfile(
+    id: string,
+    data: UpdateCardProfileData,
+  ): Promise<Card | null> {
+    const card = this.cards.find((item) => item.id === id);
+
+    if (!card) {
+      return null;
+    }
+
+    if (data.title !== undefined) {
+      card.title = data.title;
+    }
+
+    if (data.subtitle !== undefined) {
+      card.subtitle = data.subtitle;
+    }
+
+    return card;
+  }
+
+  async updateAvatar(
+    id: string,
+    data: UpdateCardAvatarData,
+  ): Promise<Card | null> {
+    const card = this.cards.find((item) => item.id === id);
+
+    if (!card) {
+      return null;
+    }
+
+    card.avatarKey = data.avatarKey;
+
     return card;
   }
 

@@ -5,7 +5,9 @@ import { Card } from '../entities/card.entity';
 import {
   CardsRepository,
   CreateCardData,
+  UpdateCardAvatarData,
   UpdateCardData,
+  UpdateCardProfileData,
 } from './cards.repository';
 import { Prisma } from '../../generated/prisma/client';
 
@@ -68,6 +70,57 @@ export class PrismaCardsRepository extends CardsRepository {
         },
         data: {
           name: data.name,
+        },
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        return null;
+      }
+
+      throw error;
+    }
+  }
+
+  async updateProfile(
+    id: string,
+    data: UpdateCardProfileData,
+  ): Promise<Card | null> {
+    try {
+      return await this.prisma.card.update({
+        where: {
+          id,
+        },
+        data: {
+          title: data.title,
+          subtitle: data.subtitle,
+        },
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        return null;
+      }
+
+      throw error;
+    }
+  }
+
+  async updateAvatar(
+    id: string,
+    data: UpdateCardAvatarData,
+  ): Promise<Card | null> {
+    try {
+      return await this.prisma.card.update({
+        where: {
+          id,
+        },
+        data: {
+          avatarKey: data.avatarKey,
         },
       });
     } catch (error: unknown) {

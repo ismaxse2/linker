@@ -6,8 +6,11 @@ import { CardsController } from './cards.controller';
 import { CardsService } from './cards.service';
 import { CardsRepository } from './repositories/cards.repository';
 import { PrismaCardsRepository } from './repositories/prisma-cards.repository';
+import { ImagesModule } from '../images/images.module';
+import { StorageModule } from '../storage/storage.module';
 
 @Module({
+  imports: [ImagesModule, StorageModule],
   controllers: [CardsController],
   providers: [
     CardsService,

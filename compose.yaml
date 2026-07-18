@@ -12,5 +12,19 @@ services:
     volumes:
       - linker-postgres-data:/var/lib/postgresql/data
 
+  minio:
+    image: minio/minio
+    container_name: linker-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: linker
+      MINIO_ROOT_PASSWORD: linker-secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
 volumes:
   linker-postgres-data:
+  minio_data:

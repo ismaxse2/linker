@@ -25,9 +25,13 @@ model Card {
   publicId  String   @unique @map("public_id")
   userId    String   @map("user_id")
   name      String
-  createdAt DateTime @default(now()) @map("created_at")
 
-  blocks CardBlock[]
+  title     String?
+  subtitle  String?
+  avatarKey String?  @map("avatar_key")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  blocks    CardBlock[]
 
   @@index([userId])
   @@map("cards")
