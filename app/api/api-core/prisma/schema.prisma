@@ -21,17 +21,19 @@ enum CardBlockType {
 }
 
 model Card {
-  id        String   @id @default(uuid())
-  publicId  String   @unique @map("public_id")
-  userId    String   @map("user_id")
-  name      String
+  id       String @id @default(uuid())
+  publicId String @unique @map("public_id")
+  userId   String @map("user_id")
+  name     String
 
   title     String?
   subtitle  String?
-  avatarKey String?  @map("avatar_key")
+  avatarKey String? @map("avatar_key")
 
-  createdAt DateTime @default(now()) @map("created_at")
+  createdAt DateTime    @default(now()) @map("created_at")
   blocks    CardBlock[]
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@map("cards")
@@ -48,4 +50,17 @@ model CardBlock {
 
   @@index([cardId, position])
   @@map("card_blocks")
+}
+
+model User {
+  id               String   @id @default(uuid())
+  email            String   @unique
+  passwordHash     String   @map("password_hash")
+  twoFactorEnabled Boolean  @default(false) @map("two_factor_enabled")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  cards Card[]
+
+  @@map("users")
 }
