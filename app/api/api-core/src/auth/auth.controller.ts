@@ -1,9 +1,35 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import express from 'express';
+import * as jwtStrategy from './jwt/jwt.strategy';
+import { JwtAuthGuard } from './jwt/jwt-auth.guard';
 import { AuthService } from './auth.service';
 import { StartRegistrationDto } from './dto/start-registration.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
 import { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto';
+import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
+
+type AuthenticatedRequest = express.Request & {
+  user: jwtStrategy.AuthenticatedUser;
+};
+
+type RequestWithRefreshCookie = Request & {
+  cookies?: {
+    refreshToken?: string;
+  };
+};
 
 @Controller('auth')
 export class AuthController {
@@ -52,5 +78,93 @@ export class AuthController {
     @Body() dto: ResendRegistrationOtpDto,
   ): Promise<void> {
     await this.authService.resendRegistrationOtp(dto);
+  }
+
+  @Post('login')
+  @Throttle({
+    default: {
+      limit: 5,
+      ttl: 60_000,
+    },
+  })
+  @HttpCode(HttpStatus.OK)
+  async login(
+    @Body() dto: LoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<
+    | {
+        requiresTwoFactor: false;
+        accessToken: string;
+      }
+    | {
+        requiresTwoFactor: true;
+      }
+  > {
+    const result = await this.authService.login(dto.email, dto.password);
+
+    if (result.requiresTwoFactor) {
+      return result;
+    }
+
+    response.cookie('refreshToken', result.refreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+
+    return {
+      requiresTwoFactor: false,
+      accessToken: result.accessToken,
+    };
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  getCurrentUser(
+    @Req() request: AuthenticatedRequest,
+  ): jwtStrategy.AuthenticatedUser {
+    return request.user;
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async refresh(
+    @Req() request: RequestWithRefreshCookie,
+  ): Promise<{ accessToken: string }> {
+    const refreshToken = request.cookies?.refreshToken;
+
+    if (!refreshToken) {
+      throw new UnauthorizedException('Refresh token is missing');
+    }
+
+    return this.authService.refresh(refreshToken);
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(
+    @Req() request: RequestWithRefreshCookie,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<void> {
+    const refreshToken = request.cookies?.refreshToken;
+
+    if (refreshToken) {
+      await this.authService.logout(refreshToken);
+    }
+
+    response.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+    });
   }
 }

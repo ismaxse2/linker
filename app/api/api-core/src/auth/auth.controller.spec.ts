@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-
+import { Response } from 'express';
 import { User } from '../users/entities/user.entity';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { AuthenticatedUser } from './jwt/jwt.strategy';
+import { UnauthorizedException } from '@nestjs/common';
 
 describe('AuthController', () => {
   let controller: AuthController;
@@ -16,6 +18,32 @@ describe('AuthController', () => {
 
     resendRegistrationOtp:
       jest.fn<(data: { email: string }) => Promise<void>>(),
+
+    login: jest.fn<
+      (
+        email: string,
+        password: string,
+      ) => Promise<
+        | {
+            requiresTwoFactor: false;
+            accessToken: string;
+            refreshToken: string;
+          }
+        | {
+            requiresTwoFactor: true;
+          }
+      >
+    >(),
+
+    logout: jest.fn<(refreshToken: string) => Promise<void>>(),
+
+    refresh:
+      jest.fn<(refreshToken: string) => Promise<{ accessToken: string }>>(),
+  };
+
+  const responseMock = {
+    cookie: jest.fn(),
+    clearCookie: jest.fn(),
   };
 
   beforeEach(() => {
@@ -23,6 +51,17 @@ describe('AuthController', () => {
 
     authServiceMock.startRegistration.mockResolvedValue(undefined);
     authServiceMock.resendRegistrationOtp.mockResolvedValue(undefined);
+    authServiceMock.refresh.mockResolvedValue({
+      accessToken: 'new-access-token',
+    });
+
+    authServiceMock.login.mockResolvedValue({
+      requiresTwoFactor: false,
+      accessToken: 'access-token',
+      refreshToken: 'refresh-token',
+    });
+
+    authServiceMock.logout.mockResolvedValue(undefined);
 
     controller = new AuthController(authServiceMock as unknown as AuthService);
   });
@@ -85,8 +124,169 @@ describe('AuthController', () => {
       const result = await controller.resendRegistrationOtp(dto);
 
       expect(authServiceMock.resendRegistrationOtp).toHaveBeenCalledWith(dto);
+      expect(result).toBeUndefined();
+    });
+  });
+
+  describe('login', () => {
+    it('should set refresh token cookie and return access token', async () => {
+      authServiceMock.login.mockResolvedValue({
+        requiresTwoFactor: false,
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+
+      const result = await controller.login(
+        {
+          email: 'user@example.com',
+          password: 'StrongPassword123!',
+        },
+        responseMock as unknown as Response,
+      );
+
+      expect(authServiceMock.login).toHaveBeenCalledWith(
+        'user@example.com',
+        'StrongPassword123!',
+      );
+
+      expect(responseMock.cookie).toHaveBeenCalledWith(
+        'refreshToken',
+        'refresh-token',
+        {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/auth',
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+        },
+      );
+
+      expect(result).toEqual({
+        requiresTwoFactor: false,
+        accessToken: 'access-token',
+      });
+    });
+
+    it('should not set refresh cookie when two-factor authentication is required', async () => {
+      authServiceMock.login.mockResolvedValue({
+        requiresTwoFactor: true,
+      });
+
+      const result = await controller.login(
+        {
+          email: 'user@example.com',
+          password: 'StrongPassword123!',
+        },
+        responseMock as unknown as Response,
+      );
+
+      expect(authServiceMock.login).toHaveBeenCalledWith(
+        'user@example.com',
+        'StrongPassword123!',
+      );
+
+      expect(responseMock.cookie).not.toHaveBeenCalled();
+
+      expect(result).toEqual({
+        requiresTwoFactor: true,
+      });
+    });
+  });
+
+  describe('getCurrentUser', () => {
+    it('should return authenticated user from request', () => {
+      const authenticatedUser: AuthenticatedUser = {
+        id: 'user-id',
+        email: 'user@example.com',
+      };
+
+      const request = {
+        user: authenticatedUser,
+      };
+
+      const result = controller.getCurrentUser(
+        request as Parameters<AuthController['getCurrentUser']>[0],
+      );
+
+      expect(result).toEqual(authenticatedUser);
+    });
+  });
+
+  describe('refresh', () => {
+    it('should refresh access token using cookie', async () => {
+      const request = {
+        cookies: {
+          refreshToken: 'refresh-token',
+        },
+      };
+
+      const result = await controller.refresh(
+        request as Parameters<AuthController['refresh']>[0],
+      );
+
+      expect(authServiceMock.refresh).toHaveBeenCalledWith('refresh-token');
+
+      expect(result).toEqual({
+        accessToken: 'new-access-token',
+      });
+    });
+
+    it('should throw UnauthorizedException when refresh cookie is missing', async () => {
+      const request = {
+        cookies: {},
+      };
+
+      await expect(
+        controller.refresh(request as Parameters<AuthController['refresh']>[0]),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(authServiceMock.refresh).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('logout', () => {
+    it('should delete session and clear refresh cookie', async () => {
+      const request = {
+        cookies: {
+          refreshToken: 'refresh-token',
+        },
+      };
+
+      const result = await controller.logout(
+        request as Parameters<AuthController['logout']>[0],
+        responseMock as unknown as Response,
+      );
+
+      expect(authServiceMock.logout).toHaveBeenCalledWith('refresh-token');
+
+      expect(responseMock.clearCookie).toHaveBeenCalledWith('refreshToken', {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/auth',
+      });
 
       expect(result).toBeUndefined();
+    });
+
+    it('should clear cookie when refresh token is missing', async () => {
+      const request = {
+        cookies: {},
+      };
+
+      await controller.logout(
+        request as Parameters<AuthController['logout']>[0],
+        responseMock as unknown as Response,
+      );
+
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+
+      expect(responseMock.clearCookie).toHaveBeenCalledWith('refreshToken', {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/auth',
+      });
     });
   });
 });

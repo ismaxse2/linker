@@ -12,6 +12,8 @@ import { OtpCooldownService } from './otp/otp-cooldown.service';
 import { OtpService } from './otp/otp.service';
 import { PasswordHasherService } from './password/password-hasher.service';
 import { PendingRegistrationService } from './registration/pending-registration.service';
+import { TokenService } from './token/token.service';
+import { SessionService } from './session/session.service';
 
 const OTP_EXPIRES_IN_MINUTES = 10;
 
@@ -29,6 +31,25 @@ type ResendRegistrationOtpData = {
   email: string;
 };
 
+type ValidateCredentialsResult = {
+  user: User;
+  requiresTwoFactor: boolean;
+};
+
+type RefreshResult = {
+  accessToken: string;
+};
+
+type LoginResult =
+  | {
+      requiresTwoFactor: false;
+      accessToken: string;
+      refreshToken: string;
+    }
+  | {
+      requiresTwoFactor: true;
+    };
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -38,6 +59,8 @@ export class AuthService {
     private readonly otpService: OtpService,
     private readonly otpCooldownService: OtpCooldownService,
     private readonly mailService: MailService,
+    private readonly sessionService: SessionService,
+    private readonly tokenService: TokenService,
   ) {}
 
   async startRegistration(data: StartRegistrationData): Promise<void> {
@@ -136,6 +159,87 @@ export class AuthService {
       to: email,
       ...content,
     });
+  }
+
+  async validateCredentials(
+    emailValue: string,
+    password: string,
+  ): Promise<ValidateCredentialsResult> {
+    const email = this.normalizeEmail(emailValue);
+
+    const user = await this.usersService.findByEmail(email);
+
+    if (user === null) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    const passwordIsValid = await this.passwordHasherService.verify(
+      user.passwordHash,
+      password,
+    );
+
+    if (!passwordIsValid) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    return {
+      user,
+      requiresTwoFactor: user.twoFactorEnabled,
+    };
+  }
+
+  async login(email: string, password: string): Promise<LoginResult> {
+    const { user, requiresTwoFactor } = await this.validateCredentials(
+      email,
+      password,
+    );
+
+    if (requiresTwoFactor) {
+      return {
+        requiresTwoFactor: true,
+      };
+    }
+
+    const sessionId = await this.sessionService.create({
+      userId: user.id,
+      email: user.email,
+    });
+
+    const [accessToken, refreshToken] = await Promise.all([
+      this.tokenService.createAccessToken(user.id, user.email),
+      this.tokenService.createRefreshToken(user.id, sessionId),
+    ]);
+
+    return {
+      requiresTwoFactor: false,
+      accessToken,
+      refreshToken,
+    };
+  }
+
+  async refresh(refreshToken: string): Promise<RefreshResult> {
+    const payload = await this.tokenService.verifyRefreshToken(refreshToken);
+
+    const session = await this.sessionService.get(payload.sessionId);
+
+    if (session === null || session.userId !== payload.sub) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    const accessToken = await this.tokenService.createAccessToken(
+      session.userId,
+      session.email,
+    );
+
+    return {
+      accessToken,
+    };
+  }
+
+  async logout(refreshToken: string): Promise<void> {
+    const payload = await this.tokenService.verifyRefreshToken(refreshToken);
+
+    await this.sessionService.delete(payload.sessionId);
   }
 
   private normalizeEmail(email: string): string {

@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-
 import { MailModule } from '../mail/mail.module';
 import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
@@ -8,9 +7,14 @@ import { OtpService } from './otp/otp.service';
 import { PasswordHasherService } from './password/password-hasher.service';
 import { PendingRegistrationService } from './registration/pending-registration.service';
 import { OtpCooldownService } from './otp/otp-cooldown.service';
+import { JwtModule } from '@nestjs/jwt';
+import { PassportModule } from '@nestjs/passport';
+import { TokenService } from './token/token.service';
+import { JwtStrategy } from './jwt/jwt.strategy';
+import { SessionService } from './session/session.service';
 
 @Module({
-  imports: [UsersModule, MailModule],
+  imports: [UsersModule, MailModule, PassportModule, JwtModule.register({})],
   controllers: [AuthController],
   providers: [
     AuthService,
@@ -18,6 +22,9 @@ import { OtpCooldownService } from './otp/otp-cooldown.service';
     OtpCooldownService,
     PasswordHasherService,
     PendingRegistrationService,
+    TokenService,
+    JwtStrategy,
+    SessionService,
   ],
   exports: [OtpService, PasswordHasherService],
 })

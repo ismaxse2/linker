@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
-
 import { MailService } from '../mail/mail.service';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
@@ -8,8 +7,9 @@ import { AuthService } from './auth.service';
 import { OtpCooldownService } from './otp/otp-cooldown.service';
 import { OtpPurpose } from './otp/otp-purpose.type';
 import { OtpService } from './otp/otp.service';
-import { PasswordHasherService } from './password/password-hasher.service';
 import { PendingRegistrationService } from './registration/pending-registration.service';
+import { SessionService } from './session/session.service';
+import { TokenService } from './token/token.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -24,6 +24,8 @@ describe('AuthService', () => {
 
   const passwordHasherServiceMock = {
     hash: jest.fn<(password: string) => Promise<string>>(),
+    verify:
+      jest.fn<(passwordHash: string, password: string) => Promise<boolean>>(),
   };
 
   const pendingRegistrationServiceMock = {
@@ -69,11 +71,43 @@ describe('AuthService', () => {
       >(),
   };
 
+  const sessionServiceMock = {
+    create:
+      jest.fn<(data: { userId: string; email: string }) => Promise<string>>(),
+
+    get: jest.fn<
+      (sessionId: string) => Promise<{
+        userId: string;
+        email: string;
+      } | null>
+    >(),
+
+    delete: jest.fn<(sessionId: string) => Promise<void>>(),
+  };
+
+  const tokenServiceMock = {
+    createAccessToken:
+      jest.fn<(userId: string, email: string) => Promise<string>>(),
+
+    createRefreshToken:
+      jest.fn<(userId: string, sessionId: string) => Promise<string>>(),
+
+    verifyRefreshToken: jest.fn<
+      (token: string) => Promise<{
+        sub: string;
+        sessionId: string;
+        type: 'refresh';
+      }>
+    >(),
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
     usersServiceMock.findByEmail.mockResolvedValue(null);
+
     passwordHasherServiceMock.hash.mockResolvedValue('hashed-password');
+    passwordHasherServiceMock.verify.mockResolvedValue(true);
 
     pendingRegistrationServiceMock.save.mockResolvedValue(undefined);
     pendingRegistrationServiceMock.get.mockResolvedValue(null);
@@ -86,13 +120,33 @@ describe('AuthService', () => {
 
     mailServiceMock.sendMail.mockResolvedValue(undefined);
 
+    sessionServiceMock.create.mockResolvedValue('session-id');
+
+    tokenServiceMock.createAccessToken.mockResolvedValue('access-token');
+    tokenServiceMock.createRefreshToken.mockResolvedValue('refresh-token');
+
+    sessionServiceMock.get.mockResolvedValue({
+      userId: 'user-id',
+      email: 'user@example.com',
+    });
+
+    tokenServiceMock.verifyRefreshToken.mockResolvedValue({
+      sub: 'user-id',
+      sessionId: 'session-id',
+      type: 'refresh',
+    });
+
+    sessionServiceMock.delete.mockResolvedValue(undefined);
+
     service = new AuthService(
       usersServiceMock as unknown as UsersService,
-      passwordHasherServiceMock as unknown as PasswordHasherService,
+      passwordHasherServiceMock,
       pendingRegistrationServiceMock as unknown as PendingRegistrationService,
       otpServiceMock as unknown as OtpService,
       otpCooldownServiceMock as unknown as OtpCooldownService,
       mailServiceMock as unknown as MailService,
+      sessionServiceMock as unknown as SessionService,
+      tokenServiceMock as unknown as TokenService,
     );
   });
 
@@ -389,6 +443,265 @@ describe('AuthService', () => {
 
       expect(otpServiceMock.generate).not.toHaveBeenCalled();
       expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('validateCredentials', () => {
+    const user: User = {
+      id: 'user-id',
+      email: 'user@example.com',
+      passwordHash: 'hashed-password',
+      twoFactorEnabled: false,
+      createdAt: new Date('2026-07-19T13:14:41.355Z'),
+      updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    };
+
+    it('should validate email and password', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      passwordHasherServiceMock.verify.mockResolvedValue(true);
+
+      const result = await service.validateCredentials(
+        '  User@Example.com  ',
+        'StrongPassword123!',
+      );
+
+      expect(usersServiceMock.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(passwordHasherServiceMock.verify).toHaveBeenCalledWith(
+        'hashed-password',
+        'StrongPassword123!',
+      );
+
+      expect(result).toEqual({
+        user,
+        requiresTwoFactor: false,
+      });
+    });
+
+    it('should return requiresTwoFactor true when 2FA is enabled', async () => {
+      const twoFactorUser: User = {
+        ...user,
+        twoFactorEnabled: true,
+      };
+
+      usersServiceMock.findByEmail.mockResolvedValue(twoFactorUser);
+      passwordHasherServiceMock.verify.mockResolvedValue(true);
+
+      const result = await service.validateCredentials(
+        'user@example.com',
+        'StrongPassword123!',
+      );
+
+      expect(result).toEqual({
+        user: twoFactorUser,
+        requiresTwoFactor: true,
+      });
+    });
+
+    it('should throw UnauthorizedException when user does not exist', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.validateCredentials(
+          'missing@example.com',
+          'StrongPassword123!',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(passwordHasherServiceMock.verify).not.toHaveBeenCalled();
+    });
+
+    it('should throw UnauthorizedException when password is invalid', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      passwordHasherServiceMock.verify.mockResolvedValue(false);
+
+      await expect(
+        service.validateCredentials('user@example.com', 'WrongPassword123!'),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should use the same error message for missing user and invalid password', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.validateCredentials(
+          'missing@example.com',
+          'StrongPassword123!',
+        ),
+      ).rejects.toThrow('Invalid email or password');
+
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      passwordHasherServiceMock.verify.mockResolvedValue(false);
+
+      await expect(
+        service.validateCredentials('user@example.com', 'WrongPassword123!'),
+      ).rejects.toThrow('Invalid email or password');
+    });
+  });
+
+  describe('login', () => {
+    const user: User = {
+      id: 'user-id',
+      email: 'user@example.com',
+      passwordHash: 'hashed-password',
+      twoFactorEnabled: false,
+      createdAt: new Date('2026-07-19T13:14:41.355Z'),
+      updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    };
+
+    it('should create session and return access and refresh tokens', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      passwordHasherServiceMock.verify.mockResolvedValue(true);
+
+      sessionServiceMock.create.mockResolvedValue('session-id');
+      tokenServiceMock.createAccessToken.mockResolvedValue('access-token');
+      tokenServiceMock.createRefreshToken.mockResolvedValue('refresh-token');
+
+      const result = await service.login(
+        '  User@Example.com  ',
+        'StrongPassword123!',
+      );
+
+      expect(usersServiceMock.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(passwordHasherServiceMock.verify).toHaveBeenCalledWith(
+        'hashed-password',
+        'StrongPassword123!',
+      );
+
+      expect(sessionServiceMock.create).toHaveBeenCalledWith({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      expect(tokenServiceMock.createAccessToken).toHaveBeenCalledWith(
+        'user-id',
+        'user@example.com',
+      );
+
+      expect(tokenServiceMock.createRefreshToken).toHaveBeenCalledWith(
+        'user-id',
+        'session-id',
+      );
+
+      expect(result).toEqual({
+        requiresTwoFactor: false,
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+    });
+
+    it('should not create session or tokens when two-factor authentication is enabled', async () => {
+      const twoFactorUser: User = {
+        ...user,
+        twoFactorEnabled: true,
+      };
+
+      usersServiceMock.findByEmail.mockResolvedValue(twoFactorUser);
+      passwordHasherServiceMock.verify.mockResolvedValue(true);
+
+      const result = await service.login(
+        'user@example.com',
+        'StrongPassword123!',
+      );
+
+      expect(result).toEqual({
+        requiresTwoFactor: true,
+      });
+
+      expect(sessionServiceMock.create).not.toHaveBeenCalled();
+      expect(tokenServiceMock.createAccessToken).not.toHaveBeenCalled();
+      expect(tokenServiceMock.createRefreshToken).not.toHaveBeenCalled();
+    });
+
+    it('should propagate UnauthorizedException for invalid credentials', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.login('missing@example.com', 'StrongPassword123!'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(sessionServiceMock.create).not.toHaveBeenCalled();
+      expect(tokenServiceMock.createAccessToken).not.toHaveBeenCalled();
+      expect(tokenServiceMock.createRefreshToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refresh', () => {
+    it('should create a new access token for active session', async () => {
+      const result = await service.refresh('refresh-token');
+
+      expect(tokenServiceMock.verifyRefreshToken).toHaveBeenCalledWith(
+        'refresh-token',
+      );
+
+      expect(sessionServiceMock.get).toHaveBeenCalledWith('session-id');
+
+      expect(tokenServiceMock.createAccessToken).toHaveBeenCalledWith(
+        'user-id',
+        'user@example.com',
+      );
+
+      expect(result).toEqual({
+        accessToken: 'access-token',
+      });
+    });
+
+    it('should throw UnauthorizedException when session does not exist', async () => {
+      sessionServiceMock.get.mockResolvedValue(null);
+
+      await expect(service.refresh('refresh-token')).rejects.toThrow(
+        UnauthorizedException,
+      );
+
+      expect(tokenServiceMock.createAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('should throw UnauthorizedException when session user does not match token subject', async () => {
+      sessionServiceMock.get.mockResolvedValue({
+        userId: 'another-user-id',
+        email: 'user@example.com',
+      });
+
+      await expect(service.refresh('refresh-token')).rejects.toThrow(
+        UnauthorizedException,
+      );
+
+      expect(tokenServiceMock.createAccessToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('logout', () => {
+    it('should delete session associated with refresh token', async () => {
+      tokenServiceMock.verifyRefreshToken.mockResolvedValue({
+        sub: 'user-id',
+        sessionId: 'session-id',
+        type: 'refresh',
+      });
+
+      await service.logout('refresh-token');
+
+      expect(tokenServiceMock.verifyRefreshToken).toHaveBeenCalledWith(
+        'refresh-token',
+      );
+
+      expect(sessionServiceMock.delete).toHaveBeenCalledWith('session-id');
+    });
+
+    it('should not delete session when refresh token is invalid', async () => {
+      tokenServiceMock.verifyRefreshToken.mockRejectedValue(
+        new Error('Invalid refresh token'),
+      );
+
+      await expect(service.logout('invalid-refresh-token')).rejects.toThrow(
+        'Invalid refresh token',
+      );
+
+      expect(sessionServiceMock.delete).not.toHaveBeenCalled();
     });
   });
 });
