@@ -18,6 +18,11 @@ import { SessionService } from './session/session.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { passwordResetOtpTemplate } from '../mail/templates/password-reset-otp.template';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
+import { createTwoFactorSettingsOtpTemplate } from '../mail/templates/two-factor-settings-otp.template';
+import {
+  TwoFactorSettingsAction,
+  TwoFactorSettingsChallengeService,
+} from './two-factor/two-factor-settings-challenge.service';
 
 const OTP_EXPIRES_IN_MINUTES = 10;
 
@@ -71,6 +76,7 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly passwordResetChallengeService: PasswordResetChallengeService,
     private readonly twoFactorChallengeService: TwoFactorChallengeService,
+    private readonly twoFactorSettingsChallengeService: TwoFactorSettingsChallengeService,
     private readonly sessionService: SessionService,
     private readonly tokenService: TokenService,
   ) {}
@@ -396,6 +402,102 @@ export class AuthService {
     await this.sessionService.deleteAllByUserId(challenge.userId);
 
     await this.passwordResetChallengeService.delete(challengeId);
+  }
+
+  async startTwoFactorSettingsChange(
+    userId: string,
+    email: string,
+    action: TwoFactorSettingsAction,
+  ): Promise<{ challengeId: string }> {
+    const user = await this.usersService.findByEmail(email);
+
+    if (user === null || user.id !== userId) {
+      throw new UnauthorizedException('User is not available');
+    }
+
+    if (action === 'enable' && user.twoFactorEnabled) {
+      throw new ConflictException(
+        'Two-factor authentication is already enabled',
+      );
+    }
+
+    if (action === 'disable' && !user.twoFactorEnabled) {
+      throw new ConflictException(
+        'Two-factor authentication is already disabled',
+      );
+    }
+
+    await this.otpCooldownService.assertCanSend(
+      `two-factor-settings-${action}`,
+      user.id,
+    );
+
+    const challengeId = await this.twoFactorSettingsChallengeService.create({
+      userId: user.id,
+      email: user.email,
+      action,
+    });
+
+    const code = await this.otpService.generate(
+      'two-factor-settings',
+      challengeId,
+    );
+
+    const template = createTwoFactorSettingsOtpTemplate({
+      code,
+      expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+      action,
+    });
+
+    try {
+      await this.mailService.sendMail({
+        to: user.email,
+        ...template,
+      });
+    } catch (error: unknown) {
+      await this.twoFactorSettingsChallengeService.delete(challengeId);
+
+      throw error;
+    }
+
+    return {
+      challengeId,
+    };
+  }
+
+  async confirmTwoFactorSettingsChange(
+    authenticatedUserId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<void> {
+    const challenge =
+      await this.twoFactorSettingsChallengeService.get(challengeId);
+
+    if (challenge === null || challenge.userId !== authenticatedUserId) {
+      throw new UnauthorizedException(
+        'Two-factor settings challenge is invalid or expired',
+      );
+    }
+
+    const isCodeValid = await this.otpService.verify(
+      'two-factor-settings',
+      challengeId,
+      code,
+    );
+
+    if (!isCodeValid) {
+      throw new UnauthorizedException('Invalid or expired verification code');
+    }
+
+    const enabled = challenge.action === 'enable';
+
+    await this.usersService.updateTwoFactorEnabled(challenge.userId, enabled);
+
+    if (challenge.action === 'disable') {
+      await this.sessionService.deleteAllByUserId(challenge.userId);
+    }
+
+    await this.twoFactorSettingsChallengeService.delete(challengeId);
   }
 
   private normalizeEmail(email: string): string {

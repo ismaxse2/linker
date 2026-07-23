@@ -7,17 +7,26 @@ describe('UsersService', () => {
 
   const usersRepositoryMock = {
     findByEmail: jest.fn<(email: string) => Promise<User | null>>(),
+
     create:
       jest.fn<
         (data: { email: string; passwordHash: string }) => Promise<User>
       >(),
+
     updatePasswordHash:
       jest.fn<(userId: string, passwordHash: string) => Promise<void>>(),
+
+    updateTwoFactorEnabled:
+      jest.fn<(userId: string, enabled: boolean) => Promise<void>>(),
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
+
     usersRepositoryMock.updatePasswordHash.mockResolvedValue(undefined);
+
+    usersRepositoryMock.updateTwoFactorEnabled.mockResolvedValue(undefined);
+
     service = new UsersService(usersRepositoryMock);
   });
 
@@ -110,6 +119,26 @@ describe('UsersService', () => {
       expect(usersRepositoryMock.updatePasswordHash).toHaveBeenCalledWith(
         'user-id',
         'new-password-hash',
+      );
+    });
+  });
+
+  describe('updateTwoFactorEnabled', () => {
+    it('should enable two-factor authentication', async () => {
+      await service.updateTwoFactorEnabled('user-id', true);
+
+      expect(usersRepositoryMock.updateTwoFactorEnabled).toHaveBeenCalledWith(
+        'user-id',
+        true,
+      );
+    });
+
+    it('should disable two-factor authentication', async () => {
+      await service.updateTwoFactorEnabled('user-id', false);
+
+      expect(usersRepositoryMock.updateTwoFactorEnabled).toHaveBeenCalledWith(
+        'user-id',
+        false,
       );
     });
   });

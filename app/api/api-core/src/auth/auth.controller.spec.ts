@@ -67,6 +67,20 @@ describe('AuthController', () => {
 
     completePasswordReset:
       jest.fn<(challengeId: string, password: string) => Promise<void>>(),
+
+    startTwoFactorSettingsChange:
+      jest.fn<
+        (
+          userId: string,
+          email: string,
+          action: 'enable' | 'disable',
+        ) => Promise<{ challengeId: string }>
+      >(),
+
+    confirmTwoFactorSettingsChange:
+      jest.fn<
+        (userId: string, challengeId: string, code: string) => Promise<void>
+      >(),
   };
 
   const responseMock = {
@@ -120,6 +134,12 @@ describe('AuthController', () => {
 
     csrfServiceMock.generateToken.mockReturnValue('csrf-token');
     csrfServiceMock.validateToken.mockReturnValue(true);
+
+    authServiceMock.startTwoFactorSettingsChange.mockResolvedValue({
+      challengeId: 'two-factor-settings-challenge-id',
+    });
+
+    authServiceMock.confirmTwoFactorSettingsChange.mockResolvedValue(undefined);
 
     controller = new AuthController(
       authServiceMock as unknown as AuthService,
@@ -613,6 +633,97 @@ describe('AuthController', () => {
 
       expect(authServiceMock.logout).not.toHaveBeenCalled();
       expect(responseMock.clearCookie).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('two-factor settings', () => {
+    const authenticatedUser: AuthenticatedUser = {
+      id: 'user-id',
+      email: 'user@example.com',
+    };
+
+    const request = {
+      user: authenticatedUser,
+    };
+
+    describe('startTwoFactorEnable', () => {
+      it('should start enabling two-factor authentication', async () => {
+        const result = await controller.startTwoFactorEnable(
+          request as Parameters<AuthController['startTwoFactorEnable']>[0],
+        );
+
+        expect(
+          authServiceMock.startTwoFactorSettingsChange,
+        ).toHaveBeenCalledWith('user-id', 'user@example.com', 'enable');
+
+        expect(result).toEqual({
+          challengeId: 'two-factor-settings-challenge-id',
+        });
+      });
+    });
+
+    describe('confirmTwoFactorEnable', () => {
+      it('should confirm enabling two-factor authentication', async () => {
+        const dto = {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          code: '123456',
+        };
+
+        const result = await controller.confirmTwoFactorEnable(
+          request as Parameters<AuthController['confirmTwoFactorEnable']>[0],
+          dto,
+        );
+
+        expect(
+          authServiceMock.confirmTwoFactorSettingsChange,
+        ).toHaveBeenCalledWith(
+          'user-id',
+          '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          '123456',
+        );
+
+        expect(result).toBeUndefined();
+      });
+    });
+
+    describe('startTwoFactorDisable', () => {
+      it('should start disabling two-factor authentication', async () => {
+        const result = await controller.startTwoFactorDisable(
+          request as Parameters<AuthController['startTwoFactorDisable']>[0],
+        );
+
+        expect(
+          authServiceMock.startTwoFactorSettingsChange,
+        ).toHaveBeenCalledWith('user-id', 'user@example.com', 'disable');
+
+        expect(result).toEqual({
+          challengeId: 'two-factor-settings-challenge-id',
+        });
+      });
+    });
+
+    describe('confirmTwoFactorDisable', () => {
+      it('should confirm disabling two-factor authentication', async () => {
+        const dto = {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          code: '123456',
+        };
+
+        const result = await controller.confirmTwoFactorDisable(
+          request as Parameters<AuthController['confirmTwoFactorDisable']>[0],
+          dto,
+        );
+
+        expect(
+          authServiceMock.confirmTwoFactorSettingsChange,
+        ).toHaveBeenCalledWith(
+          'user-id',
+          '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          '123456',
+        );
+
+        expect(result).toBeUndefined();
+      });
     });
   });
 });

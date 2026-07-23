@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../../prisma/prisma.service';
-import { UserMapper } from '../mappers/user.mapper';
 import { User } from '../entities/user.entity';
+import { UserMapper } from '../mappers/user.mapper';
 import { CreateUserData, UsersRepository } from './users.repository';
 
 @Injectable()
@@ -42,6 +42,20 @@ export class PrismaUsersRepository extends UsersRepository {
       },
       data: {
         passwordHash,
+      },
+    });
+  }
+
+  async updateTwoFactorEnabled(
+    userId: string,
+    enabled: boolean,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: {
+        id: userId,
+      },
+      data: {
+        twoFactorEnabled: enabled,
       },
     });
   }

@@ -7,9 +7,16 @@ export type CreateUserData = {
 
 export abstract class UsersRepository {
   abstract findByEmail(email: string): Promise<User | null>;
+
   abstract create(data: CreateUserData): Promise<User>;
+
   abstract updatePasswordHash(
     userId: string,
     passwordHash: string,
+  ): Promise<void>;
+
+  abstract updateTwoFactorEnabled(
+    userId: string,
+    enabled: boolean,
   ): Promise<void>;
 }

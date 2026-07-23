@@ -15,6 +15,7 @@ import { SessionService } from './session/session.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 import { CsrfService } from './csrf/csrf.service';
+import { TwoFactorSettingsChallengeService } from './two-factor/two-factor-settings-challenge.service';
 
 @Module({
   imports: [UsersModule, MailModule, PassportModule, JwtModule.register({})],
@@ -31,6 +32,7 @@ import { CsrfService } from './csrf/csrf.service';
     TwoFactorChallengeService,
     PasswordResetChallengeService,
     CsrfService,
+    TwoFactorSettingsChallengeService,
   ],
   exports: [OtpService, PasswordHasherService],
 })

@@ -23,6 +23,7 @@ import { VerifyTwoFactorLoginDto } from './dto/verify-two-factor-login.dto';
 import { StartPasswordResetDto } from './dto/start-password-reset.dto';
 import { VerifyPasswordResetDto } from './dto/verify-password-reset.dto';
 import { CompletePasswordResetDto } from './dto/complete-password-reset.dto';
+import { ConfirmTwoFactorSettingsDto } from './dto/confirm-two-factor-settings.dto';
 import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -259,6 +260,84 @@ export class AuthController {
     @Body() dto: StartPasswordResetDto,
   ): Promise<void> {
     await this.authService.startPasswordReset(dto.email);
+  }
+
+  @Post('2fa/enable/start')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async startTwoFactorEnable(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ challengeId: string }> {
+    return this.authService.startTwoFactorSettingsChange(
+      request.user.id,
+      request.user.email,
+      'enable',
+    );
+  }
+
+  @Post('2fa/enable/confirm')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async confirmTwoFactorEnable(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ConfirmTwoFactorSettingsDto,
+  ): Promise<void> {
+    await this.authService.confirmTwoFactorSettingsChange(
+      request.user.id,
+      dto.challengeId,
+      dto.code,
+    );
+  }
+
+  @Post('2fa/disable/start')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async startTwoFactorDisable(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ challengeId: string }> {
+    return this.authService.startTwoFactorSettingsChange(
+      request.user.id,
+      request.user.email,
+      'disable',
+    );
+  }
+
+  @Post('2fa/disable/confirm')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async confirmTwoFactorDisable(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ConfirmTwoFactorSettingsDto,
+  ): Promise<void> {
+    await this.authService.confirmTwoFactorSettingsChange(
+      request.user.id,
+      dto.challengeId,
+      dto.code,
+    );
   }
 
   private setAuthCookies(response: Response, refreshToken: string): void {

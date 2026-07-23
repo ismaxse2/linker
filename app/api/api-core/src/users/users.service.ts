@@ -32,6 +32,13 @@ export class UsersService {
     await this.usersRepository.updatePasswordHash(userId, passwordHash);
   }
 
+  async updateTwoFactorEnabled(
+    userId: string,
+    enabled: boolean,
+  ): Promise<void> {
+    await this.usersRepository.updateTwoFactorEnabled(userId, enabled);
+  }
+
   private normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
   }

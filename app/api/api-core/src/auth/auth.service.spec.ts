@@ -12,6 +12,7 @@ import { SessionService } from './session/session.service';
 import { TokenService } from './token/token.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
+import { TwoFactorSettingsChallengeService } from './two-factor/two-factor-settings-challenge.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -24,6 +25,8 @@ describe('AuthService', () => {
       >(),
     updatePasswordHash:
       jest.fn<(userId: string, passwordHash: string) => Promise<void>>(),
+    updateTwoFactorEnabled:
+      jest.fn<(userId: string, enabled: boolean) => Promise<void>>(),
   };
 
   const passwordHasherServiceMock = {
@@ -135,6 +138,27 @@ describe('AuthService', () => {
     delete: jest.fn<(challengeId: string) => Promise<void>>(),
   };
 
+  const twoFactorSettingsChallengeServiceMock = {
+    create:
+      jest.fn<
+        (data: {
+          userId: string;
+          email: string;
+          action: 'enable' | 'disable';
+        }) => Promise<string>
+      >(),
+
+    get: jest.fn<
+      (challengeId: string) => Promise<{
+        userId: string;
+        email: string;
+        action: 'enable' | 'disable';
+      } | null>
+    >(),
+
+    delete: jest.fn<(challengeId: string) => Promise<void>>(),
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -193,6 +217,16 @@ describe('AuthService', () => {
 
     usersServiceMock.updatePasswordHash.mockResolvedValue(undefined);
 
+    twoFactorSettingsChallengeServiceMock.create.mockResolvedValue(
+      'two-factor-settings-challenge-id',
+    );
+
+    twoFactorSettingsChallengeServiceMock.get.mockResolvedValue(null);
+
+    twoFactorSettingsChallengeServiceMock.delete.mockResolvedValue(undefined);
+
+    usersServiceMock.updateTwoFactorEnabled.mockResolvedValue(undefined);
+
     service = new AuthService(
       usersServiceMock as unknown as UsersService,
       passwordHasherServiceMock,
@@ -202,6 +236,7 @@ describe('AuthService', () => {
       mailServiceMock as unknown as MailService,
       passwordResetChallengeServiceMock as unknown as PasswordResetChallengeService,
       twoFactorChallengeServiceMock as unknown as TwoFactorChallengeService,
+      twoFactorSettingsChallengeServiceMock as unknown as TwoFactorSettingsChallengeService,
       sessionServiceMock as unknown as SessionService,
       tokenServiceMock as unknown as TokenService,
     );
@@ -1090,6 +1125,425 @@ describe('AuthService', () => {
       expect(passwordResetChallengeServiceMock.delete).toHaveBeenCalledWith(
         'password-reset-challenge-id',
       );
+    });
+  });
+
+  describe('startTwoFactorSettingsChange', () => {
+    const disabledTwoFactorUser: User = {
+      id: 'user-id',
+      email: 'user@example.com',
+      passwordHash: 'hashed-password',
+      twoFactorEnabled: false,
+      createdAt: new Date('2026-07-19T13:14:41.355Z'),
+      updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    };
+
+    const enabledTwoFactorUser: User = {
+      ...disabledTwoFactorUser,
+      twoFactorEnabled: true,
+    };
+
+    it('should create challenge and send OTP for enabling 2FA', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(disabledTwoFactorUser);
+
+      const result = await service.startTwoFactorSettingsChange(
+        'user-id',
+        'user@example.com',
+        'enable',
+      );
+
+      expect(usersServiceMock.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'two-factor-settings-enable',
+        'user-id',
+      );
+
+      expect(twoFactorSettingsChallengeServiceMock.create).toHaveBeenCalledWith(
+        {
+          userId: 'user-id',
+          email: 'user@example.com',
+          action: 'enable',
+        },
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-settings',
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          text: expect.stringContaining('123456'),
+          html: expect.stringContaining('123456'),
+        }),
+      );
+
+      expect(result).toEqual({
+        challengeId: 'two-factor-settings-challenge-id',
+      });
+    });
+
+    it('should create challenge and send OTP for disabling 2FA', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(enabledTwoFactorUser);
+
+      const result = await service.startTwoFactorSettingsChange(
+        'user-id',
+        'user@example.com',
+        'disable',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'two-factor-settings-disable',
+        'user-id',
+      );
+
+      expect(twoFactorSettingsChallengeServiceMock.create).toHaveBeenCalledWith(
+        {
+          userId: 'user-id',
+          email: 'user@example.com',
+          action: 'disable',
+        },
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-settings',
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          text: expect.stringContaining('123456'),
+          html: expect.stringContaining('123456'),
+        }),
+      );
+
+      expect(result).toEqual({
+        challengeId: 'two-factor-settings-challenge-id',
+      });
+    });
+
+    it('should reject request when user does not exist', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'user-id',
+          'missing@example.com',
+          'enable',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.create,
+      ).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should reject request when authenticated user id does not match found user', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(disabledTwoFactorUser);
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'another-user-id',
+          'user@example.com',
+          'enable',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.create,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should reject enabling when 2FA is already enabled', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(enabledTwoFactorUser);
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'user-id',
+          'user@example.com',
+          'enable',
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.create,
+      ).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should reject disabling when 2FA is already disabled', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(disabledTwoFactorUser);
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'user-id',
+          'user@example.com',
+          'disable',
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.create,
+      ).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should not create challenge when cooldown check fails', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(disabledTwoFactorUser);
+
+      otpCooldownServiceMock.assertCanSend.mockRejectedValue(
+        new Error('Cooldown active'),
+      );
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'user-id',
+          'user@example.com',
+          'enable',
+        ),
+      ).rejects.toThrow('Cooldown active');
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.create,
+      ).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should delete challenge when sending email fails', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(disabledTwoFactorUser);
+
+      mailServiceMock.sendMail.mockRejectedValue(
+        new Error('Mail service error'),
+      );
+
+      await expect(
+        service.startTwoFactorSettingsChange(
+          'user-id',
+          'user@example.com',
+          'enable',
+        ),
+      ).rejects.toThrow('Mail service error');
+
+      expect(twoFactorSettingsChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'two-factor-settings-challenge-id',
+      );
+    });
+  });
+
+  describe('confirmTwoFactorSettingsChange', () => {
+    it('should enable 2FA after successful OTP verification', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'enable',
+      });
+
+      otpServiceMock.verify.mockResolvedValue(true);
+
+      await service.confirmTwoFactorSettingsChange(
+        'user-id',
+        'two-factor-settings-challenge-id',
+        '123456',
+      );
+
+      expect(twoFactorSettingsChallengeServiceMock.get).toHaveBeenCalledWith(
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(otpServiceMock.verify).toHaveBeenCalledWith(
+        'two-factor-settings',
+        'two-factor-settings-challenge-id',
+        '123456',
+      );
+
+      expect(usersServiceMock.updateTwoFactorEnabled).toHaveBeenCalledWith(
+        'user-id',
+        true,
+      );
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(twoFactorSettingsChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'two-factor-settings-challenge-id',
+      );
+    });
+
+    it('should disable 2FA and revoke all user sessions', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'disable',
+      });
+
+      otpServiceMock.verify.mockResolvedValue(true);
+
+      await service.confirmTwoFactorSettingsChange(
+        'user-id',
+        'two-factor-settings-challenge-id',
+        '123456',
+      );
+
+      expect(usersServiceMock.updateTwoFactorEnabled).toHaveBeenCalledWith(
+        'user-id',
+        false,
+      );
+
+      expect(sessionServiceMock.deleteAllByUserId).toHaveBeenCalledWith(
+        'user-id',
+      );
+
+      expect(twoFactorSettingsChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'two-factor-settings-challenge-id',
+      );
+    });
+
+    it('should reject missing or expired challenge', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue(null);
+
+      await expect(
+        service.confirmTwoFactorSettingsChange(
+          'user-id',
+          'missing-challenge-id',
+          '123456',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpServiceMock.verify).not.toHaveBeenCalled();
+
+      expect(usersServiceMock.updateTwoFactorEnabled).not.toHaveBeenCalled();
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.delete,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should reject challenge belonging to another user', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'another-user-id',
+        email: 'another@example.com',
+        action: 'enable',
+      });
+
+      await expect(
+        service.confirmTwoFactorSettingsChange(
+          'user-id',
+          'two-factor-settings-challenge-id',
+          '123456',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpServiceMock.verify).not.toHaveBeenCalled();
+
+      expect(usersServiceMock.updateTwoFactorEnabled).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.delete,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should reject invalid OTP code', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'enable',
+      });
+
+      otpServiceMock.verify.mockResolvedValue(false);
+
+      await expect(
+        service.confirmTwoFactorSettingsChange(
+          'user-id',
+          'two-factor-settings-challenge-id',
+          '000000',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(usersServiceMock.updateTwoFactorEnabled).not.toHaveBeenCalled();
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.delete,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should not delete challenge when updating 2FA status fails', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'enable',
+      });
+
+      usersServiceMock.updateTwoFactorEnabled.mockRejectedValue(
+        new Error('Database error'),
+      );
+
+      await expect(
+        service.confirmTwoFactorSettingsChange(
+          'user-id',
+          'two-factor-settings-challenge-id',
+          '123456',
+        ),
+      ).rejects.toThrow('Database error');
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.delete,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should not delete challenge when session revocation fails', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'disable',
+      });
+
+      sessionServiceMock.deleteAllByUserId.mockRejectedValue(
+        new Error('Redis error'),
+      );
+
+      await expect(
+        service.confirmTwoFactorSettingsChange(
+          'user-id',
+          'two-factor-settings-challenge-id',
+          '123456',
+        ),
+      ).rejects.toThrow('Redis error');
+
+      expect(usersServiceMock.updateTwoFactorEnabled).toHaveBeenCalledWith(
+        'user-id',
+        false,
+      );
+
+      expect(
+        twoFactorSettingsChallengeServiceMock.delete,
+      ).not.toHaveBeenCalled();
     });
   });
 });
