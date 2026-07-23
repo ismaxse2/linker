@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request, { Response as SupertestResponse } from 'supertest';
 import { App } from 'supertest/types';
+import { randomUUID } from 'node:crypto';
 
 import { AppModule } from '../app.module';
 import { setupApp } from '../app.setup';
@@ -10,6 +11,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PasswordHasherService } from './password/password-hasher.service';
 import { SessionService } from './session/session.service';
 import { MailService } from '../mail/mail.service';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { AuthService } from './auth.service';
 
 type LoginResponse = {
   requiresTwoFactor: false;
@@ -35,16 +38,36 @@ const mailServiceMock = {
   sendMail: sendMailMock,
 };
 
+const throttlerGuardMock = {
+  canActivate: jest.fn(() => true),
+};
+
 describe('Auth (integration)', () => {
   let app: INestApplication<App>;
   let prismaService: PrismaService;
   let passwordHasherService: PasswordHasherService;
   let sessionService: SessionService;
   let authenticatedLoginResponse: SupertestResponse;
+  let authService: AuthService;
 
   const testUser = {
     email: 'auth-e2e@example.com',
     password: 'StrongPassword123!',
+  };
+
+  const testRunId = randomUUID();
+
+  const registrationUser = {
+    email: `registration-${testRunId}@example.com`,
+    password: 'StrongPassword123!',
+  };
+
+  const repeatedRegistrationEmail = `registration-repeat-${testRunId}@example.com`;
+
+  const passwordResetUser = {
+    email: `password-reset-${testRunId}@example.com`,
+    oldPassword: 'OldStrongPassword123!',
+    newPassword: 'NewStrongPassword123!',
   };
 
   beforeAll(async () => {
@@ -53,6 +76,8 @@ describe('Auth (integration)', () => {
     })
       .overrideProvider(MailService)
       .useValue(mailServiceMock)
+      .overrideGuard(ThrottlerGuard)
+      .useValue(throttlerGuardMock)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -64,8 +89,11 @@ describe('Auth (integration)', () => {
     prismaService = app.get(PrismaService);
     passwordHasherService = app.get(PasswordHasherService);
     sessionService = app.get(SessionService);
+    authService = app.get(AuthService);
 
     await deleteTestUser();
+    await deleteUserByEmail(registrationUser.email);
+    await deleteUserByEmail(repeatedRegistrationEmail);
 
     const passwordHash = await passwordHasherService.hash(testUser.password);
 
@@ -76,10 +104,27 @@ describe('Auth (integration)', () => {
         twoFactorEnabled: false,
       },
     });
+
+    await deleteUserByEmail(passwordResetUser.email);
+
+    const passwordResetHash = await passwordHasherService.hash(
+      passwordResetUser.oldPassword,
+    );
+
+    await prismaService.user.create({
+      data: {
+        email: passwordResetUser.email,
+        passwordHash: passwordResetHash,
+        twoFactorEnabled: false,
+      },
+    });
   });
 
   afterAll(async () => {
     await deleteTestUser();
+    await deleteUserByEmail(registrationUser.email);
+    await deleteUserByEmail(repeatedRegistrationEmail);
+    await deleteUserByEmail(passwordResetUser.email);
     await app.close();
   });
 
@@ -478,6 +523,227 @@ describe('Auth (integration)', () => {
     });
   });
 
+  describe('registration', () => {
+    it('should register user using email OTP', async () => {
+      await deleteUserByEmail(registrationUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      const startResponse = await request(app.getHttpServer())
+        .post('/auth/register/start')
+        .send({
+          email: `  ${registrationUser.email.toUpperCase()}  `,
+          password: registrationUser.password,
+        });
+
+      expect(startResponse.status).toBe(204);
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: registrationUser.email,
+          subject: expect.any(String),
+          text: expect.any(String),
+          html: expect.any(String),
+        }),
+      );
+
+      const code = extractOtpFromLastMail();
+
+      const verifyResponse = await request(app.getHttpServer())
+        .post('/auth/register/verify')
+        .send({
+          email: registrationUser.email,
+          code,
+        });
+
+      expect(verifyResponse.status).toBe(201);
+
+      expect(verifyResponse.body).toEqual({
+        id: expect.any(String),
+        email: registrationUser.email,
+        twoFactorEnabled: false,
+        createdAt: expect.any(String),
+      });
+
+      const createdUser = await prismaService.user.findUnique({
+        where: {
+          email: registrationUser.email,
+        },
+      });
+
+      expect(createdUser).not.toBeNull();
+
+      if (createdUser === null) {
+        throw new Error('Registered user was not found in database');
+      }
+
+      expect(createdUser.email).toBe(registrationUser.email);
+
+      const passwordIsValid = await passwordHasherService.verify(
+        createdUser.passwordHash,
+        registrationUser.password,
+      );
+
+      expect(passwordIsValid).toBe(true);
+    });
+
+    it('should reject registration for existing email', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/auth/register/start')
+        .send({
+          email: registrationUser.email,
+          password: registrationUser.password,
+        });
+
+      expect(response.status).toBe(409);
+
+      expect(response.body).toEqual(
+        expect.objectContaining({
+          statusCode: 409,
+          message: 'User with this email already exists',
+        }),
+      );
+    });
+
+    it('should reject repeated registration verification after user creation', async () => {
+      const startResponse = await request(app.getHttpServer())
+        .post('/auth/register/start')
+        .send({
+          email: repeatedRegistrationEmail,
+          password: registrationUser.password,
+        });
+
+      expect(startResponse.status).toBe(204);
+
+      const code = extractOtpFromLastMail();
+
+      const firstVerifyResponse = await request(app.getHttpServer())
+        .post('/auth/register/verify')
+        .send({
+          email: repeatedRegistrationEmail,
+          code,
+        });
+
+      expect(firstVerifyResponse.status).toBe(201);
+
+      const repeatedVerifyResponse = await request(app.getHttpServer())
+        .post('/auth/register/verify')
+        .send({
+          email: repeatedRegistrationEmail,
+          code,
+        });
+
+      expect(repeatedVerifyResponse.status).toBe(409);
+    });
+  });
+
+  describe('password reset', () => {
+    it('should reset password and revoke existing refresh sessions', async () => {
+      const oldLoginResult = await authService.login(
+        passwordResetUser.email,
+        passwordResetUser.oldPassword,
+      );
+
+      expect(oldLoginResult.requiresTwoFactor).toBe(false);
+
+      if (oldLoginResult.requiresTwoFactor) {
+        throw new Error(
+          'Password reset test user unexpectedly requires two-factor authentication',
+        );
+      }
+
+      const oldRefreshToken = oldLoginResult.refreshToken;
+
+      mailServiceMock.sendMail.mockClear();
+
+      const startResponse = await request(app.getHttpServer())
+        .post('/auth/password-reset/start')
+        .send({
+          email: passwordResetUser.email,
+        });
+
+      expect(startResponse.status).toBe(204);
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: passwordResetUser.email,
+          subject: expect.any(String),
+          text: expect.any(String),
+          html: expect.any(String),
+        }),
+      );
+
+      const code = extractOtpFromLastMail();
+
+      const verifyResponse = await request(app.getHttpServer())
+        .post('/auth/password-reset/verify')
+        .send({
+          email: passwordResetUser.email,
+          code,
+        });
+
+      expect(verifyResponse.status).toBe(200);
+
+      expect(verifyResponse.body).toEqual({
+        challengeId: expect.any(String),
+      });
+
+      const verifyBody = verifyResponse.body as {
+        challengeId: string;
+      };
+
+      const completeResponse = await request(app.getHttpServer())
+        .post('/auth/password-reset/complete')
+        .send({
+          challengeId: verifyBody.challengeId,
+          password: passwordResetUser.newPassword,
+        });
+
+      expect(completeResponse.status).toBe(204);
+
+      await expect(authService.refresh(oldRefreshToken)).rejects.toThrow(
+        'Invalid refresh token',
+      );
+
+      await expect(
+        authService.login(
+          passwordResetUser.email,
+          passwordResetUser.oldPassword,
+        ),
+      ).rejects.toThrow('Invalid email or password');
+
+      const newLoginResult = await authService.login(
+        passwordResetUser.email,
+        passwordResetUser.newPassword,
+      );
+
+      expect(newLoginResult.requiresTwoFactor).toBe(false);
+
+      if (newLoginResult.requiresTwoFactor) {
+        throw new Error(
+          'Password reset test user unexpectedly requires two-factor authentication',
+        );
+      }
+
+      expect(newLoginResult.accessToken).toEqual(expect.any(String));
+
+      expect(newLoginResult.refreshToken).toEqual(expect.any(String));
+
+      const repeatedCompleteResponse = await request(app.getHttpServer())
+        .post('/auth/password-reset/complete')
+        .send({
+          challengeId: verifyBody.challengeId,
+          password: 'AnotherStrongPassword123!',
+        });
+
+      expect(repeatedCompleteResponse.status).toBe(401);
+    });
+  });
+
   async function login(): Promise<SupertestResponse> {
     return request(app.getHttpServer()).post('/auth/login').send({
       email: testUser.email,
@@ -486,9 +752,13 @@ describe('Auth (integration)', () => {
   }
 
   async function deleteTestUser(): Promise<void> {
+    await deleteUserByEmail(testUser.email);
+  }
+
+  async function deleteUserByEmail(email: string): Promise<void> {
     const user = await prismaService.user.findUnique({
       where: {
-        email: testUser.email,
+        email,
       },
     });
 
