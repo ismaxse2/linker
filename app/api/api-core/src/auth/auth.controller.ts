@@ -17,6 +17,7 @@ import { AuthService } from './auth.service';
 import { StartRegistrationDto } from './dto/start-registration.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
 import { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto';
+import { VerifyTwoFactorLoginDto } from './dto/verify-two-factor-login.dto';
 import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -116,6 +117,36 @@ export class AuthController {
 
     return {
       requiresTwoFactor: false,
+      accessToken: result.accessToken,
+    };
+  }
+
+  @Post('login/2fa/verify')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async verifyTwoFactorLogin(
+    @Body() dto: VerifyTwoFactorLoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ accessToken: string }> {
+    const result = await this.authService.verifyTwoFactorLogin(
+      dto.challengeId,
+      dto.code,
+    );
+
+    response.cookie('refreshToken', result.refreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+
+    return {
       accessToken: result.accessToken,
     };
   }

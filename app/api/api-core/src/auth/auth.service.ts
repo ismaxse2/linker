@@ -6,6 +6,7 @@ import {
 
 import { MailService } from '../mail/mail.service';
 import { registrationOtpTemplate } from '../mail/templates/registration-otp.template';
+import { createTwoFactorLoginOtpTemplate } from '../mail/templates/two-factor-login-otp.template';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { OtpCooldownService } from './otp/otp-cooldown.service';
@@ -14,6 +15,7 @@ import { PasswordHasherService } from './password/password-hasher.service';
 import { PendingRegistrationService } from './registration/pending-registration.service';
 import { TokenService } from './token/token.service';
 import { SessionService } from './session/session.service';
+import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 
 const OTP_EXPIRES_IN_MINUTES = 10;
 
@@ -48,7 +50,13 @@ type LoginResult =
     }
   | {
       requiresTwoFactor: true;
+      challengeId: string;
     };
+
+type CompleteLoginResult = {
+  accessToken: string;
+  refreshToken: string;
+};
 
 @Injectable()
 export class AuthService {
@@ -59,6 +67,7 @@ export class AuthService {
     private readonly otpService: OtpService,
     private readonly otpCooldownService: OtpCooldownService,
     private readonly mailService: MailService,
+    private readonly twoFactorChallengeService: TwoFactorChallengeService,
     private readonly sessionService: SessionService,
     private readonly tokenService: TokenService,
   ) {}
@@ -195,8 +204,29 @@ export class AuthService {
     );
 
     if (requiresTwoFactor) {
+      const challengeId = await this.twoFactorChallengeService.create({
+        userId: user.id,
+        email: user.email,
+      });
+
+      const code = await this.otpService.generate(
+        'two-factor-auth',
+        challengeId,
+      );
+
+      const template = createTwoFactorLoginOtpTemplate({
+        code,
+        expiresInMinutes: 10,
+      });
+
+      await this.mailService.sendMail({
+        to: user.email,
+        ...template,
+      });
+
       return {
         requiresTwoFactor: true,
+        challengeId,
       };
     }
 
@@ -212,6 +242,46 @@ export class AuthService {
 
     return {
       requiresTwoFactor: false,
+      accessToken,
+      refreshToken,
+    };
+  }
+
+  async verifyTwoFactorLogin(
+    challengeId: string,
+    code: string,
+  ): Promise<CompleteLoginResult> {
+    const challenge = await this.twoFactorChallengeService.get(challengeId);
+
+    if (challenge === null) {
+      throw new UnauthorizedException(
+        'Two-factor authentication challenge is invalid or expired',
+      );
+    }
+
+    const isValidCode = await this.otpService.verify(
+      'two-factor-auth',
+      challengeId,
+      code,
+    );
+
+    if (!isValidCode) {
+      throw new UnauthorizedException('Invalid two-factor authentication code');
+    }
+
+    const sessionId = await this.sessionService.create({
+      userId: challenge.userId,
+      email: challenge.email,
+    });
+
+    const [accessToken, refreshToken] = await Promise.all([
+      this.tokenService.createAccessToken(challenge.userId, challenge.email),
+      this.tokenService.createRefreshToken(challenge.userId, sessionId),
+    ]);
+
+    await this.twoFactorChallengeService.delete(challengeId);
+
+    return {
       accessToken,
       refreshToken,
     };

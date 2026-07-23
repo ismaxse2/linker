@@ -10,6 +10,7 @@ import { OtpService } from './otp/otp.service';
 import { PendingRegistrationService } from './registration/pending-registration.service';
 import { SessionService } from './session/session.service';
 import { TokenService } from './token/token.service';
+import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -101,6 +102,20 @@ describe('AuthService', () => {
     >(),
   };
 
+  const twoFactorChallengeServiceMock = {
+    create:
+      jest.fn<(data: { userId: string; email: string }) => Promise<string>>(),
+
+    get: jest.fn<
+      (challengeId: string) => Promise<{
+        userId: string;
+        email: string;
+      } | null>
+    >(),
+
+    delete: jest.fn<(challengeId: string) => Promise<void>>(),
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -138,6 +153,13 @@ describe('AuthService', () => {
 
     sessionServiceMock.delete.mockResolvedValue(undefined);
 
+    twoFactorChallengeServiceMock.create.mockResolvedValue('challenge-id');
+    twoFactorChallengeServiceMock.get.mockResolvedValue({
+      userId: 'user-id',
+      email: 'user@example.com',
+    });
+    twoFactorChallengeServiceMock.delete.mockResolvedValue(undefined);
+
     service = new AuthService(
       usersServiceMock as unknown as UsersService,
       passwordHasherServiceMock,
@@ -145,6 +167,7 @@ describe('AuthService', () => {
       otpServiceMock as unknown as OtpService,
       otpCooldownServiceMock as unknown as OtpCooldownService,
       mailServiceMock as unknown as MailService,
+      twoFactorChallengeServiceMock as unknown as TwoFactorChallengeService,
       sessionServiceMock as unknown as SessionService,
       tokenServiceMock as unknown as TokenService,
     );
@@ -595,7 +618,7 @@ describe('AuthService', () => {
       });
     });
 
-    it('should not create session or tokens when two-factor authentication is enabled', async () => {
+    it('should create 2FA challenge and send OTP when two-factor authentication is enabled', async () => {
       const twoFactorUser: User = {
         ...user,
         twoFactorEnabled: true,
@@ -603,14 +626,35 @@ describe('AuthService', () => {
 
       usersServiceMock.findByEmail.mockResolvedValue(twoFactorUser);
       passwordHasherServiceMock.verify.mockResolvedValue(true);
+      otpServiceMock.generate.mockResolvedValue('123456');
 
       const result = await service.login(
         'user@example.com',
         'StrongPassword123!',
       );
 
+      expect(twoFactorChallengeServiceMock.create).toHaveBeenCalledWith({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-auth',
+        'challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          subject: 'Код подтверждения входа в Linker',
+          text: expect.stringContaining('123456'),
+          html: expect.stringContaining('123456'),
+        }),
+      );
+
       expect(result).toEqual({
         requiresTwoFactor: true,
+        challengeId: 'challenge-id',
       });
 
       expect(sessionServiceMock.create).not.toHaveBeenCalled();
@@ -628,6 +672,73 @@ describe('AuthService', () => {
       expect(sessionServiceMock.create).not.toHaveBeenCalled();
       expect(tokenServiceMock.createAccessToken).not.toHaveBeenCalled();
       expect(tokenServiceMock.createRefreshToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('verifyTwoFactorLogin', () => {
+    it('should create session and tokens after successful 2FA verification', async () => {
+      otpServiceMock.verify.mockResolvedValue(true);
+
+      const result = await service.verifyTwoFactorLogin(
+        'challenge-id',
+        '123456',
+      );
+
+      expect(twoFactorChallengeServiceMock.get).toHaveBeenCalledWith(
+        'challenge-id',
+      );
+
+      expect(otpServiceMock.verify).toHaveBeenCalledWith(
+        'two-factor-auth',
+        'challenge-id',
+        '123456',
+      );
+
+      expect(sessionServiceMock.create).toHaveBeenCalledWith({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      expect(tokenServiceMock.createAccessToken).toHaveBeenCalledWith(
+        'user-id',
+        'user@example.com',
+      );
+
+      expect(tokenServiceMock.createRefreshToken).toHaveBeenCalledWith(
+        'user-id',
+        'session-id',
+      );
+
+      expect(twoFactorChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'challenge-id',
+      );
+
+      expect(result).toEqual({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
+    });
+
+    it('should reject expired or missing challenge', async () => {
+      twoFactorChallengeServiceMock.get.mockResolvedValue(null);
+
+      await expect(
+        service.verifyTwoFactorLogin('challenge-id', '123456'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpServiceMock.verify).not.toHaveBeenCalled();
+      expect(sessionServiceMock.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject invalid OTP code', async () => {
+      otpServiceMock.verify.mockResolvedValue(false);
+
+      await expect(
+        service.verifyTwoFactorLogin('challenge-id', '000000'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(sessionServiceMock.create).not.toHaveBeenCalled();
+      expect(twoFactorChallengeServiceMock.delete).not.toHaveBeenCalled();
     });
   });
 

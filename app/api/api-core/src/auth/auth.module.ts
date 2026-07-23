@@ -12,6 +12,7 @@ import { PassportModule } from '@nestjs/passport';
 import { TokenService } from './token/token.service';
 import { JwtStrategy } from './jwt/jwt.strategy';
 import { SessionService } from './session/session.service';
+import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 
 @Module({
   imports: [UsersModule, MailModule, PassportModule, JwtModule.register({})],
@@ -25,6 +26,7 @@ import { SessionService } from './session/session.service';
     TokenService,
     JwtStrategy,
     SessionService,
+    TwoFactorChallengeService,
   ],
   exports: [OtpService, PasswordHasherService],
 })

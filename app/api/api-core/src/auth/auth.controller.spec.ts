@@ -31,8 +31,19 @@ describe('AuthController', () => {
           }
         | {
             requiresTwoFactor: true;
+            challengeId: string;
           }
       >
+    >(),
+
+    verifyTwoFactorLogin: jest.fn<
+      (
+        challengeId: string,
+        code: string,
+      ) => Promise<{
+        accessToken: string;
+        refreshToken: string;
+      }>
     >(),
 
     logout: jest.fn<(refreshToken: string) => Promise<void>>(),
@@ -62,6 +73,11 @@ describe('AuthController', () => {
     });
 
     authServiceMock.logout.mockResolvedValue(undefined);
+
+    authServiceMock.verifyTwoFactorLogin.mockResolvedValue({
+      accessToken: 'access-token',
+      refreshToken: 'refresh-token',
+    });
 
     controller = new AuthController(authServiceMock as unknown as AuthService);
   });
@@ -170,6 +186,7 @@ describe('AuthController', () => {
     it('should not set refresh cookie when two-factor authentication is required', async () => {
       authServiceMock.login.mockResolvedValue({
         requiresTwoFactor: true,
+        challengeId: 'challenge-id',
       });
 
       const result = await controller.login(
@@ -189,6 +206,7 @@ describe('AuthController', () => {
 
       expect(result).toEqual({
         requiresTwoFactor: true,
+        challengeId: 'challenge-id',
       });
     });
   });
@@ -286,6 +304,39 @@ describe('AuthController', () => {
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
         path: '/auth',
+      });
+    });
+  });
+
+  describe('verifyTwoFactorLogin', () => {
+    it('should verify 2FA, set refresh cookie and return access token', async () => {
+      const result = await controller.verifyTwoFactorLogin(
+        {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          code: '123456',
+        },
+        responseMock as unknown as Response,
+      );
+
+      expect(authServiceMock.verifyTwoFactorLogin).toHaveBeenCalledWith(
+        '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        '123456',
+      );
+
+      expect(responseMock.cookie).toHaveBeenCalledWith(
+        'refreshToken',
+        'refresh-token',
+        {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/auth',
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+        },
+      );
+
+      expect(result).toEqual({
+        accessToken: 'access-token',
       });
     });
   });
