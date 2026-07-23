@@ -16,6 +16,8 @@ import { PendingRegistrationService } from './registration/pending-registration.
 import { TokenService } from './token/token.service';
 import { SessionService } from './session/session.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
+import { passwordResetOtpTemplate } from '../mail/templates/password-reset-otp.template';
+import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 
 const OTP_EXPIRES_IN_MINUTES = 10;
 
@@ -67,6 +69,7 @@ export class AuthService {
     private readonly otpService: OtpService,
     private readonly otpCooldownService: OtpCooldownService,
     private readonly mailService: MailService,
+    private readonly passwordResetChallengeService: PasswordResetChallengeService,
     private readonly twoFactorChallengeService: TwoFactorChallengeService,
     private readonly sessionService: SessionService,
     private readonly tokenService: TokenService,
@@ -310,6 +313,89 @@ export class AuthService {
     const payload = await this.tokenService.verifyRefreshToken(refreshToken);
 
     await this.sessionService.delete(payload.sessionId);
+  }
+
+  async startPasswordReset(email: string): Promise<void> {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = await this.usersService.findByEmail(normalizedEmail);
+
+    if (user === null) {
+      return;
+    }
+
+    await this.otpCooldownService.assertCanSend(
+      'password-reset',
+      normalizedEmail,
+    );
+
+    const code = await this.otpService.generate(
+      'password-reset',
+      normalizedEmail,
+    );
+
+    const template = passwordResetOtpTemplate({
+      code,
+      expiresInMinutes: 10,
+    });
+
+    await this.mailService.sendMail({
+      to: user.email,
+      ...template,
+    });
+  }
+
+  async verifyPasswordReset(
+    email: string,
+    code: string,
+  ): Promise<{ challengeId: string }> {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = await this.usersService.findByEmail(normalizedEmail);
+
+    if (user === null) {
+      throw new UnauthorizedException('Invalid or expired password reset code');
+    }
+
+    const isValidCode = await this.otpService.verify(
+      'password-reset',
+      normalizedEmail,
+      code,
+    );
+
+    if (!isValidCode) {
+      throw new UnauthorizedException('Invalid or expired password reset code');
+    }
+
+    const challengeId = await this.passwordResetChallengeService.create({
+      userId: user.id,
+      email: user.email,
+    });
+
+    return {
+      challengeId,
+    };
+  }
+
+  async completePasswordReset(
+    challengeId: string,
+    password: string,
+  ): Promise<void> {
+    const challenge = await this.passwordResetChallengeService.get(challengeId);
+
+    if (challenge === null) {
+      throw new UnauthorizedException(
+        'Password reset challenge is invalid or expired',
+      );
+    }
+
+    const passwordHash = await this.passwordHasherService.hash(password);
+
+    await this.usersService.updatePasswordHash(challenge.userId, passwordHash);
+
+    await this.sessionService.deleteAllByUserId(challenge.userId);
+
+    await this.passwordResetChallengeService.delete(challengeId);
   }
 
   private normalizeEmail(email: string): string {

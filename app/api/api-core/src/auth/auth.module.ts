@@ -13,6 +13,7 @@ import { TokenService } from './token/token.service';
 import { JwtStrategy } from './jwt/jwt.strategy';
 import { SessionService } from './session/session.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
+import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 
 @Module({
   imports: [UsersModule, MailModule, PassportModule, JwtModule.register({})],
@@ -27,6 +28,7 @@ import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.ser
     JwtStrategy,
     SessionService,
     TwoFactorChallengeService,
+    PasswordResetChallengeService,
   ],
   exports: [OtpService, PasswordHasherService],
 })

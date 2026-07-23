@@ -11,6 +11,7 @@ import { PendingRegistrationService } from './registration/pending-registration.
 import { SessionService } from './session/session.service';
 import { TokenService } from './token/token.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
+import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -21,6 +22,8 @@ describe('AuthService', () => {
       jest.fn<
         (data: { email: string; passwordHash: string }) => Promise<User>
       >(),
+    updatePasswordHash:
+      jest.fn<(userId: string, passwordHash: string) => Promise<void>>(),
   };
 
   const passwordHasherServiceMock = {
@@ -84,6 +87,8 @@ describe('AuthService', () => {
     >(),
 
     delete: jest.fn<(sessionId: string) => Promise<void>>(),
+
+    deleteAllByUserId: jest.fn<(userId: string) => Promise<void>>(),
   };
 
   const tokenServiceMock = {
@@ -103,6 +108,20 @@ describe('AuthService', () => {
   };
 
   const twoFactorChallengeServiceMock = {
+    create:
+      jest.fn<(data: { userId: string; email: string }) => Promise<string>>(),
+
+    get: jest.fn<
+      (challengeId: string) => Promise<{
+        userId: string;
+        email: string;
+      } | null>
+    >(),
+
+    delete: jest.fn<(challengeId: string) => Promise<void>>(),
+  };
+
+  const passwordResetChallengeServiceMock = {
     create:
       jest.fn<(data: { userId: string; email: string }) => Promise<string>>(),
 
@@ -144,6 +163,7 @@ describe('AuthService', () => {
       userId: 'user-id',
       email: 'user@example.com',
     });
+    sessionServiceMock.deleteAllByUserId.mockResolvedValue(undefined);
 
     tokenServiceMock.verifyRefreshToken.mockResolvedValue({
       sub: 'user-id',
@@ -160,6 +180,19 @@ describe('AuthService', () => {
     });
     twoFactorChallengeServiceMock.delete.mockResolvedValue(undefined);
 
+    passwordResetChallengeServiceMock.create.mockResolvedValue(
+      'password-reset-challenge-id',
+    );
+
+    passwordResetChallengeServiceMock.get.mockResolvedValue({
+      userId: 'user-id',
+      email: 'user@example.com',
+    });
+
+    passwordResetChallengeServiceMock.delete.mockResolvedValue(undefined);
+
+    usersServiceMock.updatePasswordHash.mockResolvedValue(undefined);
+
     service = new AuthService(
       usersServiceMock as unknown as UsersService,
       passwordHasherServiceMock,
@@ -167,6 +200,7 @@ describe('AuthService', () => {
       otpServiceMock as unknown as OtpService,
       otpCooldownServiceMock as unknown as OtpCooldownService,
       mailServiceMock as unknown as MailService,
+      passwordResetChallengeServiceMock as unknown as PasswordResetChallengeService,
       twoFactorChallengeServiceMock as unknown as TwoFactorChallengeService,
       sessionServiceMock as unknown as SessionService,
       tokenServiceMock as unknown as TokenService,
@@ -813,6 +847,249 @@ describe('AuthService', () => {
       );
 
       expect(sessionServiceMock.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startPasswordReset', () => {
+    const user: User = {
+      id: 'user-id',
+      email: 'user@example.com',
+      passwordHash: 'hashed-password',
+      twoFactorEnabled: false,
+      createdAt: new Date('2026-07-19T13:14:41.355Z'),
+      updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    };
+
+    it('should generate and send password reset OTP', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      otpServiceMock.generate.mockResolvedValue('123456');
+
+      await service.startPasswordReset('  User@Example.com  ');
+
+      expect(usersServiceMock.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'password-reset',
+        'user@example.com',
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'password-reset',
+        'user@example.com',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          text: expect.stringContaining('123456'),
+          html: expect.stringContaining('123456'),
+        }),
+      );
+    });
+
+    it('should silently finish when user does not exist', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      const result = await service.startPasswordReset('missing@example.com');
+
+      expect(result).toBeUndefined();
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should not generate OTP when cooldown check fails', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+
+      otpCooldownServiceMock.assertCanSend.mockRejectedValue(
+        new Error('Cooldown active'),
+      );
+
+      await expect(
+        service.startPasswordReset('user@example.com'),
+      ).rejects.toThrow('Cooldown active');
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('verifyPasswordReset', () => {
+    const user: User = {
+      id: 'user-id',
+      email: 'user@example.com',
+      passwordHash: 'hashed-password',
+      twoFactorEnabled: false,
+      createdAt: new Date('2026-07-19T13:14:41.355Z'),
+      updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    };
+
+    it('should create password reset challenge after valid OTP', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      otpServiceMock.verify.mockResolvedValue(true);
+
+      const result = await service.verifyPasswordReset(
+        '  User@Example.com  ',
+        '123456',
+      );
+
+      expect(usersServiceMock.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(otpServiceMock.verify).toHaveBeenCalledWith(
+        'password-reset',
+        'user@example.com',
+        '123456',
+      );
+
+      expect(passwordResetChallengeServiceMock.create).toHaveBeenCalledWith({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      expect(result).toEqual({
+        challengeId: 'password-reset-challenge-id',
+      });
+    });
+
+    it('should reject password reset when user does not exist', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.verifyPasswordReset('missing@example.com', '123456'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpServiceMock.verify).not.toHaveBeenCalled();
+      expect(passwordResetChallengeServiceMock.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject invalid password reset OTP', async () => {
+      usersServiceMock.findByEmail.mockResolvedValue(user);
+      otpServiceMock.verify.mockResolvedValue(false);
+
+      await expect(
+        service.verifyPasswordReset('user@example.com', '000000'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(passwordResetChallengeServiceMock.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completePasswordReset', () => {
+    beforeEach(() => {
+      passwordResetChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      passwordHasherServiceMock.hash.mockResolvedValue('new-password-hash');
+
+      usersServiceMock.updatePasswordHash.mockResolvedValue(undefined);
+
+      sessionServiceMock.deleteAllByUserId.mockResolvedValue(undefined);
+
+      passwordResetChallengeServiceMock.delete.mockResolvedValue(undefined);
+    });
+
+    it('should hash password, update it and revoke all user sessions', async () => {
+      await service.completePasswordReset(
+        'password-reset-challenge-id',
+        'NewStrongPassword123!',
+      );
+
+      expect(passwordResetChallengeServiceMock.get).toHaveBeenCalledWith(
+        'password-reset-challenge-id',
+      );
+
+      expect(passwordHasherServiceMock.hash).toHaveBeenCalledWith(
+        'NewStrongPassword123!',
+      );
+
+      expect(usersServiceMock.updatePasswordHash).toHaveBeenCalledWith(
+        'user-id',
+        'new-password-hash',
+      );
+
+      expect(sessionServiceMock.deleteAllByUserId).toHaveBeenCalledWith(
+        'user-id',
+      );
+
+      expect(passwordResetChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'password-reset-challenge-id',
+      );
+    });
+
+    it('should reject missing or expired password reset challenge', async () => {
+      passwordResetChallengeServiceMock.get.mockResolvedValue(null);
+
+      await expect(
+        service.completePasswordReset(
+          'missing-challenge-id',
+          'NewStrongPassword123!',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(passwordHasherServiceMock.hash).not.toHaveBeenCalled();
+
+      expect(usersServiceMock.updatePasswordHash).not.toHaveBeenCalled();
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(passwordResetChallengeServiceMock.delete).not.toHaveBeenCalled();
+    });
+
+    it('should not revoke sessions or delete challenge when password update fails', async () => {
+      usersServiceMock.updatePasswordHash.mockRejectedValue(
+        new Error('Database error'),
+      );
+
+      await expect(
+        service.completePasswordReset(
+          'password-reset-challenge-id',
+          'NewStrongPassword123!',
+        ),
+      ).rejects.toThrow('Database error');
+
+      expect(sessionServiceMock.deleteAllByUserId).not.toHaveBeenCalled();
+
+      expect(passwordResetChallengeServiceMock.delete).not.toHaveBeenCalled();
+    });
+
+    it('should not delete challenge when session revocation fails', async () => {
+      sessionServiceMock.deleteAllByUserId.mockRejectedValue(
+        new Error('Redis error'),
+      );
+
+      await expect(
+        service.completePasswordReset(
+          'password-reset-challenge-id',
+          'NewStrongPassword123!',
+        ),
+      ).rejects.toThrow('Redis error');
+
+      expect(usersServiceMock.updatePasswordHash).toHaveBeenCalledWith(
+        'user-id',
+        'new-password-hash',
+      );
+
+      expect(passwordResetChallengeServiceMock.delete).not.toHaveBeenCalled();
+    });
+
+    it('should delete challenge after successful password reset', async () => {
+      await service.completePasswordReset(
+        'password-reset-challenge-id',
+        'NewStrongPassword123!',
+      );
+
+      expect(passwordResetChallengeServiceMock.delete).toHaveBeenCalledTimes(1);
+
+      expect(passwordResetChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'password-reset-challenge-id',
+      );
     });
   });
 });

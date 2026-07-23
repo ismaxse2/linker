@@ -50,6 +50,16 @@ describe('AuthController', () => {
 
     refresh:
       jest.fn<(refreshToken: string) => Promise<{ accessToken: string }>>(),
+
+    startPasswordReset: jest.fn<(email: string) => Promise<void>>(),
+
+    verifyPasswordReset:
+      jest.fn<
+        (email: string, code: string) => Promise<{ challengeId: string }>
+      >(),
+
+    completePasswordReset:
+      jest.fn<(challengeId: string, password: string) => Promise<void>>(),
   };
 
   const responseMock = {
@@ -78,6 +88,14 @@ describe('AuthController', () => {
       accessToken: 'access-token',
       refreshToken: 'refresh-token',
     });
+
+    authServiceMock.startPasswordReset.mockResolvedValue(undefined);
+
+    authServiceMock.verifyPasswordReset.mockResolvedValue({
+      challengeId: 'password-reset-challenge-id',
+    });
+
+    authServiceMock.completePasswordReset.mockResolvedValue(undefined);
 
     controller = new AuthController(authServiceMock as unknown as AuthService);
   });
@@ -338,6 +356,68 @@ describe('AuthController', () => {
       expect(result).toEqual({
         accessToken: 'access-token',
       });
+    });
+  });
+
+  describe('startPasswordReset', () => {
+    it('should pass email to AuthService', async () => {
+      const result = await controller.startPasswordReset({
+        email: 'user@example.com',
+      });
+
+      expect(authServiceMock.startPasswordReset).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(result).toBeUndefined();
+    });
+  });
+
+  describe('verifyPasswordReset', () => {
+    it('should verify password reset OTP and return challenge id', async () => {
+      const result = await controller.verifyPasswordReset({
+        email: 'user@example.com',
+        code: '123456',
+      });
+
+      expect(authServiceMock.verifyPasswordReset).toHaveBeenCalledWith(
+        'user@example.com',
+        '123456',
+      );
+
+      expect(result).toEqual({
+        challengeId: 'password-reset-challenge-id',
+      });
+    });
+  });
+
+  describe('completePasswordReset', () => {
+    it('should complete password reset', async () => {
+      const result = await controller.completePasswordReset({
+        challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        password: 'NewStrongPassword123!',
+      });
+
+      expect(authServiceMock.completePasswordReset).toHaveBeenCalledWith(
+        '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        'NewStrongPassword123!',
+      );
+
+      expect(result).toBeUndefined();
+    });
+  });
+
+  describe('resendPasswordResetOtp', () => {
+    it('should resend password reset OTP', async () => {
+      const result = await controller.resendPasswordResetOtp({
+        email: 'user@example.com',
+      });
+
+      expect(authServiceMock.startPasswordReset).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(result).toBeUndefined();
     });
   });
 });

@@ -31,4 +31,18 @@ export class PrismaUsersRepository extends UsersRepository {
 
     return UserMapper.toDomain(user);
   }
+
+  async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: {
+        id: userId,
+      },
+      data: {
+        passwordHash,
+      },
+    });
+  }
 }

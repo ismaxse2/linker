@@ -11,11 +11,13 @@ describe('UsersService', () => {
       jest.fn<
         (data: { email: string; passwordHash: string }) => Promise<User>
       >(),
+    updatePasswordHash:
+      jest.fn<(userId: string, passwordHash: string) => Promise<void>>(),
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
-
+    usersRepositoryMock.updatePasswordHash.mockResolvedValue(undefined);
     service = new UsersService(usersRepositoryMock);
   });
 
@@ -98,6 +100,17 @@ describe('UsersService', () => {
       });
 
       expect(result).toEqual(user);
+    });
+  });
+
+  describe('updatePasswordHash', () => {
+    it('should update user password hash', async () => {
+      await service.updatePasswordHash('user-id', 'new-password-hash');
+
+      expect(usersRepositoryMock.updatePasswordHash).toHaveBeenCalledWith(
+        'user-id',
+        'new-password-hash',
+      );
     });
   });
 });

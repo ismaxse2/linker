@@ -18,6 +18,9 @@ import { StartRegistrationDto } from './dto/start-registration.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
 import { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto';
 import { VerifyTwoFactorLoginDto } from './dto/verify-two-factor-login.dto';
+import { StartPasswordResetDto } from './dto/start-password-reset.dto';
+import { VerifyPasswordResetDto } from './dto/verify-password-reset.dto';
+import { CompletePasswordResetDto } from './dto/complete-password-reset.dto';
 import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -197,5 +200,59 @@ export class AuthController {
       sameSite: 'lax',
       path: '/auth',
     });
+  }
+
+  @Post('password-reset/start')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async startPasswordReset(@Body() dto: StartPasswordResetDto): Promise<void> {
+    await this.authService.startPasswordReset(dto.email);
+  }
+
+  @Post('password-reset/verify')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async verifyPasswordReset(
+    @Body() dto: VerifyPasswordResetDto,
+  ): Promise<{ challengeId: string }> {
+    return this.authService.verifyPasswordReset(dto.email, dto.code);
+  }
+
+  @Post('password-reset/complete')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 5,
+      ttl: 60_000,
+    },
+  })
+  async completePasswordReset(
+    @Body() dto: CompletePasswordResetDto,
+  ): Promise<void> {
+    await this.authService.completePasswordReset(dto.challengeId, dto.password);
+  }
+
+  @Post('password-reset/resend')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async resendPasswordResetOtp(
+    @Body() dto: StartPasswordResetDto,
+  ): Promise<void> {
+    await this.authService.startPasswordReset(dto.email);
   }
 }

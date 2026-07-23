@@ -25,6 +25,13 @@ export class UsersService {
     });
   }
 
+  async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+  ): Promise<void> {
+    await this.usersRepository.updatePasswordHash(userId, passwordHash);
+  }
+
   private normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
   }
