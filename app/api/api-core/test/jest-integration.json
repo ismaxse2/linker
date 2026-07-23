@@ -1,10 +1,13 @@
 {
-  "moduleFileExtensions": ["js", "json", "ts"],
-  "rootDir": "../",
+  "moduleFileExtensions": ["ts", "js", "json", "node"],
+  "rootDir": "../src",
   "testEnvironment": "node",
   "testRegex": ".*\\.integration\\.spec\\.ts$",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   },
-  "setupFiles": ["<rootDir>/test/load-env.ts"]
+  "moduleNameMapper": {
+    "^(\\.{1,2}/.*)\\.js$": "$1"
+  },
+  "setupFiles": ["<rootDir>/../test/load-env.ts"]
 }

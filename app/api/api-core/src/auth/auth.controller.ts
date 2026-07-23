@@ -110,6 +110,7 @@ export class AuthController {
       }
     | {
         requiresTwoFactor: true;
+        challengeId: string;
       }
   > {
     const result = await this.authService.login(dto.email, dto.password);
