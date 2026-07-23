@@ -81,6 +81,11 @@ describe('AuthController', () => {
       jest.fn<
         (userId: string, challengeId: string, code: string) => Promise<void>
       >(),
+
+    resendTwoFactorLoginOtp: jest.fn<(challengeId: string) => Promise<void>>(),
+
+    resendTwoFactorSettingsOtp:
+      jest.fn<(userId: string, challengeId: string) => Promise<void>>(),
   };
 
   const responseMock = {
@@ -140,6 +145,10 @@ describe('AuthController', () => {
     });
 
     authServiceMock.confirmTwoFactorSettingsChange.mockResolvedValue(undefined);
+
+    authServiceMock.resendTwoFactorLoginOtp.mockResolvedValue(undefined);
+
+    authServiceMock.resendTwoFactorSettingsOtp.mockResolvedValue(undefined);
 
     controller = new AuthController(
       authServiceMock as unknown as AuthService,
@@ -724,6 +733,47 @@ describe('AuthController', () => {
 
         expect(result).toBeUndefined();
       });
+    });
+  });
+
+  describe('resendTwoFactorLoginOtp', () => {
+    it('should resend login 2FA OTP', async () => {
+      const result = await controller.resendTwoFactorLoginOtp({
+        challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+      });
+
+      expect(authServiceMock.resendTwoFactorLoginOtp).toHaveBeenCalledWith(
+        '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+      );
+
+      expect(result).toBeUndefined();
+    });
+  });
+
+  describe('resendTwoFactorSettingsOtp', () => {
+    it('should resend 2FA settings OTP', async () => {
+      const request = {
+        user: {
+          id: 'user-id',
+          email: 'user@example.com',
+        },
+      };
+
+      const result = await controller.resendTwoFactorSettingsOtp(
+        request as unknown as Parameters<
+          AuthController['resendTwoFactorSettingsOtp']
+        >[0],
+        {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        },
+      );
+
+      expect(authServiceMock.resendTwoFactorSettingsOtp).toHaveBeenCalledWith(
+        'user-id',
+        '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+      );
+
+      expect(result).toBeUndefined();
     });
   });
 });

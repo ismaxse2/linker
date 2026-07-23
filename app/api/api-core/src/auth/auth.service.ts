@@ -213,6 +213,8 @@ export class AuthService {
     );
 
     if (requiresTwoFactor) {
+      await this.otpCooldownService.assertCanSend('two-factor-auth', user.id);
+
       const challengeId = await this.twoFactorChallengeService.create({
         userId: user.id,
         email: user.email,
@@ -225,13 +227,19 @@ export class AuthService {
 
       const template = createTwoFactorLoginOtpTemplate({
         code,
-        expiresInMinutes: 10,
+        expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
       });
 
-      await this.mailService.sendMail({
-        to: user.email,
-        ...template,
-      });
+      try {
+        await this.mailService.sendMail({
+          to: user.email,
+          ...template,
+        });
+      } catch (error: unknown) {
+        await this.twoFactorChallengeService.delete(challengeId);
+
+        throw error;
+      }
 
       return {
         requiresTwoFactor: true,
@@ -498,6 +506,68 @@ export class AuthService {
     }
 
     await this.twoFactorSettingsChallengeService.delete(challengeId);
+  }
+
+  async resendTwoFactorLoginOtp(challengeId: string): Promise<void> {
+    const challenge = await this.twoFactorChallengeService.get(challengeId);
+
+    if (challenge === null) {
+      throw new UnauthorizedException(
+        'Two-factor authentication challenge is invalid or expired',
+      );
+    }
+
+    await this.otpCooldownService.assertCanSend(
+      'two-factor-auth',
+      challenge.userId,
+    );
+
+    const code = await this.otpService.generate('two-factor-auth', challengeId);
+
+    const template = createTwoFactorLoginOtpTemplate({
+      code,
+      expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+    });
+
+    await this.mailService.sendMail({
+      to: challenge.email,
+      ...template,
+    });
+  }
+
+  async resendTwoFactorSettingsOtp(
+    authenticatedUserId: string,
+    challengeId: string,
+  ): Promise<void> {
+    const challenge =
+      await this.twoFactorSettingsChallengeService.get(challengeId);
+
+    if (challenge === null || challenge.userId !== authenticatedUserId) {
+      throw new UnauthorizedException(
+        'Two-factor settings challenge is invalid or expired',
+      );
+    }
+
+    await this.otpCooldownService.assertCanSend(
+      `two-factor-settings-${challenge.action}`,
+      challenge.userId,
+    );
+
+    const code = await this.otpService.generate(
+      'two-factor-settings',
+      challengeId,
+    );
+
+    const template = createTwoFactorSettingsOtpTemplate({
+      code,
+      expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+      action: challenge.action,
+    });
+
+    await this.mailService.sendMail({
+      to: challenge.email,
+      ...template,
+    });
   }
 
   private normalizeEmail(email: string): string {

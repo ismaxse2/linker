@@ -1546,4 +1546,186 @@ describe('AuthService', () => {
       ).not.toHaveBeenCalled();
     });
   });
+
+  describe('resendTwoFactorLoginOtp', () => {
+    it('should generate and send a new 2FA login OTP', async () => {
+      twoFactorChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      otpServiceMock.generate.mockResolvedValue('654321');
+
+      await service.resendTwoFactorLoginOtp('challenge-id');
+
+      expect(twoFactorChallengeServiceMock.get).toHaveBeenCalledWith(
+        'challenge-id',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'two-factor-auth',
+        'user-id',
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-auth',
+        'challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          text: expect.stringContaining('654321'),
+          html: expect.stringContaining('654321'),
+        }),
+      );
+    });
+
+    it('should reject missing or expired login challenge', async () => {
+      twoFactorChallengeServiceMock.get.mockResolvedValue(null);
+
+      await expect(
+        service.resendTwoFactorLoginOtp('missing-challenge-id'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should not generate OTP when cooldown check fails', async () => {
+      twoFactorChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+      });
+
+      otpCooldownServiceMock.assertCanSend.mockRejectedValue(
+        new Error('Cooldown active'),
+      );
+
+      await expect(
+        service.resendTwoFactorLoginOtp('challenge-id'),
+      ).rejects.toThrow('Cooldown active');
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resendTwoFactorSettingsOtp', () => {
+    it('should resend OTP for enabling 2FA', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'enable',
+      });
+
+      otpServiceMock.generate.mockResolvedValue('654321');
+
+      await service.resendTwoFactorSettingsOtp(
+        'user-id',
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(twoFactorSettingsChallengeServiceMock.get).toHaveBeenCalledWith(
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'two-factor-settings-enable',
+        'user-id',
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-settings',
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'user@example.com',
+          text: expect.stringContaining('654321'),
+          html: expect.stringContaining('654321'),
+        }),
+      );
+    });
+
+    it('should resend OTP for disabling 2FA', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'disable',
+      });
+
+      await service.resendTwoFactorSettingsOtp(
+        'user-id',
+        'two-factor-settings-challenge-id',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'two-factor-settings-disable',
+        'user-id',
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'two-factor-settings',
+        'two-factor-settings-challenge-id',
+      );
+    });
+
+    it('should reject missing or expired settings challenge', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue(null);
+
+      await expect(
+        service.resendTwoFactorSettingsOtp('user-id', 'missing-challenge-id'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('should reject challenge belonging to another user', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'another-user-id',
+        email: 'another@example.com',
+        action: 'enable',
+      });
+
+      await expect(
+        service.resendTwoFactorSettingsOtp(
+          'user-id',
+          'two-factor-settings-challenge-id',
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(otpCooldownServiceMock.assertCanSend).not.toHaveBeenCalled();
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+    });
+
+    it('should not generate OTP when cooldown check fails', async () => {
+      twoFactorSettingsChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        email: 'user@example.com',
+        action: 'enable',
+      });
+
+      otpCooldownServiceMock.assertCanSend.mockRejectedValue(
+        new Error('Cooldown active'),
+      );
+
+      await expect(
+        service.resendTwoFactorSettingsOtp(
+          'user-id',
+          'two-factor-settings-challenge-id',
+        ),
+      ).rejects.toThrow('Cooldown active');
+
+      expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
 });

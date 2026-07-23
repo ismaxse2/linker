@@ -24,6 +24,7 @@ import { StartPasswordResetDto } from './dto/start-password-reset.dto';
 import { VerifyPasswordResetDto } from './dto/verify-password-reset.dto';
 import { CompletePasswordResetDto } from './dto/complete-password-reset.dto';
 import { ConfirmTwoFactorSettingsDto } from './dto/confirm-two-factor-settings.dto';
+import { ResendTwoFactorOtpDto } from './dto/resend-two-factor-otp.dto';
 import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -337,6 +338,39 @@ export class AuthController {
       request.user.id,
       dto.challengeId,
       dto.code,
+    );
+  }
+
+  @Post('login/2fa/resend')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async resendTwoFactorLoginOtp(
+    @Body() dto: ResendTwoFactorOtpDto,
+  ): Promise<void> {
+    await this.authService.resendTwoFactorLoginOtp(dto.challengeId);
+  }
+
+  @Post('2fa/settings/resend')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async resendTwoFactorSettingsOtp(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ResendTwoFactorOtpDto,
+  ): Promise<void> {
+    await this.authService.resendTwoFactorSettingsOtp(
+      request.user.id,
+      dto.challengeId,
     );
   }
 
