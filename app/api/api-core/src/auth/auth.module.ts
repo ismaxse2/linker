@@ -14,6 +14,7 @@ import { JwtStrategy } from './jwt/jwt.strategy';
 import { SessionService } from './session/session.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
+import { CsrfService } from './csrf/csrf.service';
 
 @Module({
   imports: [UsersModule, MailModule, PassportModule, JwtModule.register({})],
@@ -29,6 +30,7 @@ import { PasswordResetChallengeService } from './password-reset/password-reset-c
     SessionService,
     TwoFactorChallengeService,
     PasswordResetChallengeService,
+    CsrfService,
   ],
   exports: [OtpService, PasswordHasherService],
 })

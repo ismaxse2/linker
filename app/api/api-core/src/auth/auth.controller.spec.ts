@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { Response } from 'express';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import type { Response } from 'express';
 import { User } from '../users/entities/user.entity';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthenticatedUser } from './jwt/jwt.strategy';
-import { UnauthorizedException } from '@nestjs/common';
 
 describe('AuthController', () => {
   let controller: AuthController;
@@ -48,15 +48,22 @@ describe('AuthController', () => {
 
     logout: jest.fn<(refreshToken: string) => Promise<void>>(),
 
-    refresh:
-      jest.fn<(refreshToken: string) => Promise<{ accessToken: string }>>(),
+    refresh: jest.fn<
+      (refreshToken: string) => Promise<{
+        accessToken: string;
+      }>
+    >(),
 
     startPasswordReset: jest.fn<(email: string) => Promise<void>>(),
 
-    verifyPasswordReset:
-      jest.fn<
-        (email: string, code: string) => Promise<{ challengeId: string }>
-      >(),
+    verifyPasswordReset: jest.fn<
+      (
+        email: string,
+        code: string,
+      ) => Promise<{
+        challengeId: string;
+      }>
+    >(),
 
     completePasswordReset:
       jest.fn<(challengeId: string, password: string) => Promise<void>>(),
@@ -67,11 +74,25 @@ describe('AuthController', () => {
     clearCookie: jest.fn(),
   };
 
+  const csrfServiceMock = {
+    generateToken: jest.fn<() => string>(),
+
+    validateToken:
+      jest.fn<
+        (
+          cookieToken: string | undefined,
+          headerToken: string | undefined,
+        ) => boolean
+      >(),
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
     authServiceMock.startRegistration.mockResolvedValue(undefined);
+
     authServiceMock.resendRegistrationOtp.mockResolvedValue(undefined);
+
     authServiceMock.refresh.mockResolvedValue({
       accessToken: 'new-access-token',
     });
@@ -97,7 +118,13 @@ describe('AuthController', () => {
 
     authServiceMock.completePasswordReset.mockResolvedValue(undefined);
 
-    controller = new AuthController(authServiceMock as unknown as AuthService);
+    csrfServiceMock.generateToken.mockReturnValue('csrf-token');
+    csrfServiceMock.validateToken.mockReturnValue(true);
+
+    controller = new AuthController(
+      authServiceMock as unknown as AuthService,
+      csrfServiceMock,
+    );
   });
 
   describe('startRegistration', () => {
@@ -110,6 +137,7 @@ describe('AuthController', () => {
       const result = await controller.startRegistration(dto);
 
       expect(authServiceMock.startRegistration).toHaveBeenCalledWith(dto);
+
       expect(result).toBeUndefined();
     });
   });
@@ -158,12 +186,13 @@ describe('AuthController', () => {
       const result = await controller.resendRegistrationOtp(dto);
 
       expect(authServiceMock.resendRegistrationOtp).toHaveBeenCalledWith(dto);
+
       expect(result).toBeUndefined();
     });
   });
 
   describe('login', () => {
-    it('should set refresh token cookie and return access token', async () => {
+    it('should set auth cookies and return access token', async () => {
       authServiceMock.login.mockResolvedValue({
         requiresTwoFactor: false,
         accessToken: 'access-token',
@@ -195,13 +224,27 @@ describe('AuthController', () => {
         },
       );
 
+      expect(responseMock.cookie).toHaveBeenCalledWith(
+        'csrfToken',
+        'csrf-token',
+        {
+          httpOnly: false,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/auth',
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+        },
+      );
+
+      expect(responseMock.cookie).toHaveBeenCalledTimes(2);
+
       expect(result).toEqual({
         requiresTwoFactor: false,
         accessToken: 'access-token',
       });
     });
 
-    it('should not set refresh cookie when two-factor authentication is required', async () => {
+    it('should not set cookies when two-factor authentication is required', async () => {
       authServiceMock.login.mockResolvedValue({
         requiresTwoFactor: true,
         challengeId: 'challenge-id',
@@ -249,15 +292,24 @@ describe('AuthController', () => {
   });
 
   describe('refresh', () => {
-    it('should refresh access token using cookie', async () => {
+    it('should refresh access token using valid cookies and CSRF header', async () => {
       const request = {
         cookies: {
           refreshToken: 'refresh-token',
+          csrfToken: 'csrf-token',
+        },
+        headers: {
+          'x-csrf-token': 'csrf-token',
         },
       };
 
       const result = await controller.refresh(
-        request as Parameters<AuthController['refresh']>[0],
+        request as unknown as Parameters<AuthController['refresh']>[0],
+      );
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        'csrf-token',
       );
 
       expect(authServiceMock.refresh).toHaveBeenCalledWith('refresh-token');
@@ -269,28 +321,49 @@ describe('AuthController', () => {
 
     it('should throw UnauthorizedException when refresh cookie is missing', async () => {
       const request = {
-        cookies: {},
+        cookies: {
+          csrfToken: 'csrf-token',
+        },
+        headers: {
+          'x-csrf-token': 'csrf-token',
+        },
       };
 
       await expect(
-        controller.refresh(request as Parameters<AuthController['refresh']>[0]),
+        controller.refresh(
+          request as unknown as Parameters<AuthController['refresh']>[0],
+        ),
       ).rejects.toThrow(UnauthorizedException);
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        'csrf-token',
+      );
 
       expect(authServiceMock.refresh).not.toHaveBeenCalled();
     });
   });
 
   describe('logout', () => {
-    it('should delete session and clear refresh cookie', async () => {
+    it('should delete session and clear auth cookies', async () => {
       const request = {
         cookies: {
           refreshToken: 'refresh-token',
+          csrfToken: 'csrf-token',
+        },
+        headers: {
+          'x-csrf-token': 'csrf-token',
         },
       };
 
       const result = await controller.logout(
-        request as Parameters<AuthController['logout']>[0],
+        request as unknown as Parameters<AuthController['logout']>[0],
         responseMock as unknown as Response,
+      );
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        'csrf-token',
       );
 
       expect(authServiceMock.logout).toHaveBeenCalledWith('refresh-token');
@@ -302,17 +375,35 @@ describe('AuthController', () => {
         path: '/auth',
       });
 
+      expect(responseMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/auth',
+      });
+
+      expect(responseMock.clearCookie).toHaveBeenCalledTimes(2);
       expect(result).toBeUndefined();
     });
 
-    it('should clear cookie when refresh token is missing', async () => {
+    it('should clear cookies when refresh token is missing', async () => {
       const request = {
-        cookies: {},
+        cookies: {
+          csrfToken: 'csrf-token',
+        },
+        headers: {
+          'x-csrf-token': 'csrf-token',
+        },
       };
 
       await controller.logout(
-        request as Parameters<AuthController['logout']>[0],
+        request as unknown as Parameters<AuthController['logout']>[0],
         responseMock as unknown as Response,
+      );
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        'csrf-token',
       );
 
       expect(authServiceMock.logout).not.toHaveBeenCalled();
@@ -323,11 +414,20 @@ describe('AuthController', () => {
         sameSite: 'lax',
         path: '/auth',
       });
+
+      expect(responseMock.clearCookie).toHaveBeenCalledWith('csrfToken', {
+        httpOnly: false,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/auth',
+      });
+
+      expect(responseMock.clearCookie).toHaveBeenCalledTimes(2);
     });
   });
 
   describe('verifyTwoFactorLogin', () => {
-    it('should verify 2FA, set refresh cookie and return access token', async () => {
+    it('should verify 2FA, set auth cookies and return access token', async () => {
       const result = await controller.verifyTwoFactorLogin(
         {
           challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
@@ -353,6 +453,20 @@ describe('AuthController', () => {
         },
       );
 
+      expect(responseMock.cookie).toHaveBeenCalledWith(
+        'csrfToken',
+        'csrf-token',
+        {
+          httpOnly: false,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/auth',
+          maxAge: 30 * 24 * 60 * 60 * 1000,
+        },
+      );
+
+      expect(responseMock.cookie).toHaveBeenCalledTimes(2);
+
       expect(result).toEqual({
         accessToken: 'access-token',
       });
@@ -362,6 +476,20 @@ describe('AuthController', () => {
   describe('startPasswordReset', () => {
     it('should pass email to AuthService', async () => {
       const result = await controller.startPasswordReset({
+        email: 'user@example.com',
+      });
+
+      expect(authServiceMock.startPasswordReset).toHaveBeenCalledWith(
+        'user@example.com',
+      );
+
+      expect(result).toBeUndefined();
+    });
+  });
+
+  describe('resendPasswordResetOtp', () => {
+    it('should resend password reset OTP', async () => {
+      const result = await controller.resendPasswordResetOtp({
         email: 'user@example.com',
       });
 
@@ -407,17 +535,84 @@ describe('AuthController', () => {
     });
   });
 
-  describe('resendPasswordResetOtp', () => {
-    it('should resend password reset OTP', async () => {
-      const result = await controller.resendPasswordResetOtp({
-        email: 'user@example.com',
-      });
+  describe('CSRF protection', () => {
+    it('should reject refresh request with invalid CSRF token', async () => {
+      csrfServiceMock.validateToken.mockReturnValue(false);
 
-      expect(authServiceMock.startPasswordReset).toHaveBeenCalledWith(
-        'user@example.com',
+      const request = {
+        cookies: {
+          refreshToken: 'refresh-token',
+          csrfToken: 'cookie-token',
+        },
+        headers: {
+          'x-csrf-token': 'wrong-header-token',
+        },
+      };
+
+      await expect(
+        controller.refresh(
+          request as unknown as Parameters<AuthController['refresh']>[0],
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'cookie-token',
+        'wrong-header-token',
       );
 
-      expect(result).toBeUndefined();
+      expect(authServiceMock.refresh).not.toHaveBeenCalled();
+    });
+
+    it('should reject refresh request without CSRF header', async () => {
+      csrfServiceMock.validateToken.mockReturnValue(false);
+
+      const request = {
+        cookies: {
+          refreshToken: 'refresh-token',
+          csrfToken: 'csrf-token',
+        },
+        headers: {},
+      };
+
+      await expect(
+        controller.refresh(
+          request as unknown as Parameters<AuthController['refresh']>[0],
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        undefined,
+      );
+
+      expect(authServiceMock.refresh).not.toHaveBeenCalled();
+    });
+
+    it('should reject logout request without CSRF header', async () => {
+      csrfServiceMock.validateToken.mockReturnValue(false);
+
+      const request = {
+        cookies: {
+          refreshToken: 'refresh-token',
+          csrfToken: 'csrf-token',
+        },
+        headers: {},
+      };
+
+      await expect(
+        controller.logout(
+          request as unknown as Parameters<AuthController['logout']>[0],
+          responseMock as unknown as Response,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(csrfServiceMock.validateToken).toHaveBeenCalledWith(
+        'csrf-token',
+        undefined,
+      );
+
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+      expect(responseMock.clearCookie).not.toHaveBeenCalled();
     });
   });
 });

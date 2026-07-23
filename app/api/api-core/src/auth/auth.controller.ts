@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -14,6 +15,7 @@ import express from 'express';
 import * as jwtStrategy from './jwt/jwt.strategy';
 import { JwtAuthGuard } from './jwt/jwt-auth.guard';
 import { AuthService } from './auth.service';
+import { CsrfService } from './csrf/csrf.service';
 import { StartRegistrationDto } from './dto/start-registration.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
 import { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto';
@@ -29,15 +31,19 @@ type AuthenticatedRequest = express.Request & {
   user: jwtStrategy.AuthenticatedUser;
 };
 
-type RequestWithRefreshCookie = Request & {
+type RequestWithAuthCookies = Request & {
   cookies?: {
     refreshToken?: string;
+    csrfToken?: string;
   };
 };
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly csrfService: CsrfService,
+  ) {}
 
   @Post('register/start')
   @Throttle({
@@ -110,13 +116,7 @@ export class AuthController {
       return result;
     }
 
-    response.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/auth',
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+    this.setAuthCookies(response, result.refreshToken);
 
     return {
       requiresTwoFactor: false,
@@ -141,13 +141,7 @@ export class AuthController {
       dto.code,
     );
 
-    response.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/auth',
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+    this.setAuthCookies(response, result.refreshToken);
 
     return {
       accessToken: result.accessToken,
@@ -171,8 +165,10 @@ export class AuthController {
     },
   })
   async refresh(
-    @Req() request: RequestWithRefreshCookie,
+    @Req() request: RequestWithAuthCookies,
   ): Promise<{ accessToken: string }> {
+    this.assertValidCsrfToken(request);
+
     const refreshToken = request.cookies?.refreshToken;
 
     if (!refreshToken) {
@@ -185,9 +181,11 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(
-    @Req() request: RequestWithRefreshCookie,
+    @Req() request: RequestWithAuthCookies,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
+    this.assertValidCsrfToken(request);
+
     const refreshToken = request.cookies?.refreshToken;
 
     if (refreshToken) {
@@ -196,6 +194,13 @@ export class AuthController {
 
     response.clearCookie('refreshToken', {
       httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+    });
+
+    response.clearCookie('csrfToken', {
+      httpOnly: false,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/auth',
@@ -254,5 +259,40 @@ export class AuthController {
     @Body() dto: StartPasswordResetDto,
   ): Promise<void> {
     await this.authService.startPasswordReset(dto.email);
+  }
+
+  private setAuthCookies(response: Response, refreshToken: string): void {
+    const csrfToken = this.csrfService.generateToken();
+
+    response.cookie('refreshToken', refreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+
+    response.cookie('csrfToken', csrfToken, {
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/auth',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+  }
+
+  private assertValidCsrfToken(request: RequestWithAuthCookies): void {
+    const cookieToken = request.cookies?.csrfToken;
+
+    const headerValue = request.headers['x-csrf-token'];
+
+    const headerToken =
+      typeof headerValue === 'string' ? headerValue : undefined;
+
+    const isValid = this.csrfService.validateToken(cookieToken, headerToken);
+
+    if (!isValid) {
+      throw new ForbiddenException('Invalid CSRF token');
+    }
   }
 }
