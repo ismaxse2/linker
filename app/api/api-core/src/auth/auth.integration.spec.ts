@@ -14,6 +14,10 @@ import { MailService } from '../mail/mail.service';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RedisService } from '../redis/redis.service';
+import { PendingRegistrationService } from './registration/pending-registration.service';
+import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
+import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
+import { TwoFactorSettingsChallengeService } from './two-factor/two-factor-settings-challenge.service';
 
 type LoginResponse = {
   requiresTwoFactor: false;
@@ -51,6 +55,10 @@ describe('Auth (integration)', () => {
   let authenticatedLoginResponse: SupertestResponse;
   let authService: AuthService;
   let redisService: RedisService;
+  let pendingRegistrationService: PendingRegistrationService;
+  let twoFactorChallengeService: TwoFactorChallengeService;
+  let passwordResetChallengeService: PasswordResetChallengeService;
+  let twoFactorSettingsChallengeService: TwoFactorSettingsChallengeService;
 
   const testUser = {
     email: 'auth-e2e@example.com',
@@ -98,6 +106,12 @@ describe('Auth (integration)', () => {
     sessionService = app.get(SessionService);
     authService = app.get(AuthService);
     redisService = app.get(RedisService);
+    pendingRegistrationService = app.get(PendingRegistrationService);
+    twoFactorChallengeService = app.get(TwoFactorChallengeService);
+    passwordResetChallengeService = app.get(PasswordResetChallengeService);
+    twoFactorSettingsChallengeService = app.get(
+      TwoFactorSettingsChallengeService,
+    );
 
     await deleteTestUser();
     await deleteUserByEmail(registrationUser.email);
@@ -1000,6 +1014,1023 @@ describe('Auth (integration)', () => {
         });
 
         await deleteOtpCooldown('two-factor-settings-enable', user.id);
+      }
+    });
+  });
+
+  describe('OTP cooldown', () => {
+    it('should reject repeated registration OTP request during cooldown', async () => {
+      const cooldownUser = {
+        email: `cooldown-${testRunId}@example.com`,
+        password: 'StrongPassword123!',
+      };
+
+      await deleteUserByEmail(cooldownUser.email);
+
+      await deleteOtpCooldown('registration', cooldownUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await authService.startRegistration({
+          email: cooldownUser.email,
+          password: cooldownUser.password,
+        });
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const repeatedResponse = await request(app.getHttpServer())
+          .post('/auth/register/resend')
+          .send({
+            email: cooldownUser.email,
+          });
+
+        expect(repeatedResponse.status).toBe(429);
+
+        expect(repeatedResponse.body).toEqual(
+          expect.objectContaining({
+            statusCode: 429,
+            message: 'Verification code was sent recently. Try again later.',
+          }),
+        );
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        await deleteOtpCooldown('registration', cooldownUser.email);
+
+        const allowedResponse = await request(app.getHttpServer())
+          .post('/auth/register/resend')
+          .send({
+            email: cooldownUser.email,
+          });
+
+        expect(allowedResponse.status).toBe(204);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(2);
+      } finally {
+        await deleteOtpCooldown('registration', cooldownUser.email);
+
+        await deleteUserByEmail(cooldownUser.email);
+      }
+    });
+  });
+
+  describe('OTP attempts limit', () => {
+    it('should invalidate registration OTP after five invalid attempts', async () => {
+      const attemptsUser = {
+        email: `otp-attempts-${testRunId}@example.com`,
+        password: 'StrongPassword123!',
+      };
+
+      await deleteUserByEmail(attemptsUser.email);
+
+      await deleteOtpCooldown('registration', attemptsUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await authService.startRegistration({
+          email: attemptsUser.email,
+          password: attemptsUser.password,
+        });
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        const invalidCodes = [
+          '000001',
+          '000002',
+          '000003',
+          '000004',
+          '000005',
+        ].map((code) => (code === validCode ? '999999' : code));
+
+        for (const invalidCode of invalidCodes) {
+          const response = await request(app.getHttpServer())
+            .post('/auth/register/verify')
+            .send({
+              email: attemptsUser.email,
+              code: invalidCode,
+            });
+
+          expect(response.status).toBe(401);
+
+          expect(response.body).toEqual(
+            expect.objectContaining({
+              statusCode: 401,
+              message: 'Invalid or expired verification code',
+            }),
+          );
+        }
+
+        await expect(
+          authService.verifyRegistration({
+            email: attemptsUser.email,
+            code: validCode,
+          }),
+        ).rejects.toThrow('Invalid or expired verification code');
+
+        const createdUser = await prismaService.user.findUnique({
+          where: {
+            email: attemptsUser.email,
+          },
+        });
+
+        expect(createdUser).toBeNull();
+      } finally {
+        await deleteOtpCooldown('registration', attemptsUser.email);
+
+        await deleteUserByEmail(attemptsUser.email);
+      }
+    });
+  });
+
+  describe('expired registration session', () => {
+    it('should reject valid OTP when pending registration has expired', async () => {
+      const expiredRegistrationUser = {
+        email: `expired-registration-${testRunId}@example.com`,
+        password: 'StrongPassword123!',
+      };
+
+      await deleteUserByEmail(expiredRegistrationUser.email);
+
+      await deleteOtpCooldown('registration', expiredRegistrationUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await authService.startRegistration({
+          email: expiredRegistrationUser.email,
+          password: expiredRegistrationUser.password,
+        });
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        await pendingRegistrationService.delete(expiredRegistrationUser.email);
+
+        await expect(
+          authService.verifyRegistration({
+            email: expiredRegistrationUser.email,
+            code: validCode,
+          }),
+        ).rejects.toThrow('Registration session has expired');
+
+        const createdUser = await prismaService.user.findUnique({
+          where: {
+            email: expiredRegistrationUser.email,
+          },
+        });
+
+        expect(createdUser).toBeNull();
+      } finally {
+        await pendingRegistrationService.delete(expiredRegistrationUser.email);
+
+        await deleteOtpCooldown('registration', expiredRegistrationUser.email);
+
+        await deleteUserByEmail(expiredRegistrationUser.email);
+      }
+    });
+  });
+
+  describe('expired two-factor login challenge', () => {
+    it('should reject valid OTP when challenge has expired', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: true,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-auth', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const loginResult = await authService.login(
+          testUser.email,
+          testUser.password,
+        );
+
+        expect(loginResult.requiresTwoFactor).toBe(true);
+
+        if (!loginResult.requiresTwoFactor) {
+          throw new Error(
+            'Test user did not require two-factor authentication',
+          );
+        }
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        await twoFactorChallengeService.delete(loginResult.challengeId);
+
+        await expect(
+          authService.verifyTwoFactorLogin(loginResult.challengeId, validCode),
+        ).rejects.toThrow(
+          'Two-factor authentication challenge is invalid or expired',
+        );
+      } finally {
+        await prismaService.user.update({
+          where: {
+            email: testUser.email,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-auth', user.id);
+      }
+    });
+  });
+
+  describe('expired password reset challenge', () => {
+    it('should reject password change when challenge has expired', async () => {
+      await deleteOtpCooldown('password-reset', passwordResetUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await authService.startPasswordReset(passwordResetUser.email);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        const verifyResult = await authService.verifyPasswordReset(
+          passwordResetUser.email,
+          validCode,
+        );
+
+        expect(verifyResult.challengeId).toEqual(expect.any(String));
+
+        await passwordResetChallengeService.delete(verifyResult.challengeId);
+
+        await expect(
+          authService.completePasswordReset(
+            verifyResult.challengeId,
+            'ExpiredChallengePassword123!',
+          ),
+        ).rejects.toThrow('Password reset challenge is invalid or expired');
+      } finally {
+        await deleteOtpCooldown('password-reset', passwordResetUser.email);
+      }
+    });
+  });
+
+  describe('expired two-factor settings challenge', () => {
+    it('should reject valid OTP when settings challenge has expired', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-settings-enable', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const startResult = await authService.startTwoFactorSettingsChange(
+          user.id,
+          user.email,
+          'enable',
+        );
+
+        expect(startResult.challengeId).toEqual(expect.any(String));
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        await twoFactorSettingsChallengeService.delete(startResult.challengeId);
+
+        await expect(
+          authService.confirmTwoFactorSettingsChange(
+            user.id,
+            startResult.challengeId,
+            validCode,
+          ),
+        ).rejects.toThrow(
+          'Two-factor settings challenge is invalid or expired',
+        );
+
+        const unchangedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            email: testUser.email,
+          },
+        });
+
+        expect(unchangedUser.twoFactorEnabled).toBe(false);
+      } finally {
+        await prismaService.user.update({
+          where: {
+            email: testUser.email,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-settings-enable', user.id);
+      }
+    });
+  });
+
+  describe('two-factor settings challenge ownership', () => {
+    it('should reject challenge created for another user', async () => {
+      const secondUserEmail = `second-user-${testRunId}@example.com`;
+
+      await deleteUserByEmail(secondUserEmail);
+
+      const passwordHash =
+        await passwordHasherService.hash('StrongPassword123!');
+
+      const secondUser = await prismaService.user.create({
+        data: {
+          email: secondUserEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      const primaryUser = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-settings-enable', primaryUser.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const startResult = await authService.startTwoFactorSettingsChange(
+          primaryUser.id,
+          primaryUser.email,
+          'enable',
+        );
+
+        expect(startResult.challengeId).toEqual(expect.any(String));
+
+        const validCode = extractOtpFromLastMail();
+
+        await expect(
+          authService.confirmTwoFactorSettingsChange(
+            secondUser.id,
+            startResult.challengeId,
+            validCode,
+          ),
+        ).rejects.toThrow(
+          'Two-factor settings challenge is invalid or expired',
+        );
+
+        const unchangedPrimaryUser = await prismaService.user.findUniqueOrThrow(
+          {
+            where: {
+              id: primaryUser.id,
+            },
+          },
+        );
+
+        const unchangedSecondUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: secondUser.id,
+          },
+        });
+
+        expect(unchangedPrimaryUser.twoFactorEnabled).toBe(false);
+
+        expect(unchangedSecondUser.twoFactorEnabled).toBe(false);
+      } finally {
+        await prismaService.user.update({
+          where: {
+            id: primaryUser.id,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-settings-enable', primaryUser.id);
+
+        await deleteUserByEmail(secondUserEmail);
+      }
+    });
+  });
+
+  describe('two-factor settings resend ownership', () => {
+    it('should reject OTP resend for another user challenge', async () => {
+      const secondUserEmail = `resend-second-user-${testRunId}@example.com`;
+
+      let challengeId: string | undefined;
+
+      await deleteUserByEmail(secondUserEmail);
+
+      const passwordHash =
+        await passwordHasherService.hash('StrongPassword123!');
+
+      const secondUser = await prismaService.user.create({
+        data: {
+          email: secondUserEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      const primaryUser = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-settings-enable', primaryUser.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const startResult = await authService.startTwoFactorSettingsChange(
+          primaryUser.id,
+          primaryUser.email,
+          'enable',
+        );
+
+        challengeId = startResult.challengeId;
+
+        expect(challengeId).toEqual(expect.any(String));
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        await expect(
+          authService.resendTwoFactorSettingsOtp(secondUser.id, challengeId),
+        ).rejects.toThrow(
+          'Two-factor settings challenge is invalid or expired',
+        );
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const unchangedPrimaryUser = await prismaService.user.findUniqueOrThrow(
+          {
+            where: {
+              id: primaryUser.id,
+            },
+          },
+        );
+
+        const unchangedSecondUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: secondUser.id,
+          },
+        });
+
+        expect(unchangedPrimaryUser.twoFactorEnabled).toBe(false);
+
+        expect(unchangedSecondUser.twoFactorEnabled).toBe(false);
+      } finally {
+        if (challengeId !== undefined) {
+          await twoFactorSettingsChallengeService.delete(challengeId);
+        }
+
+        await deleteOtpCooldown('two-factor-settings-enable', primaryUser.id);
+
+        await prismaService.user.update({
+          where: {
+            id: primaryUser.id,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteUserByEmail(secondUserEmail);
+      }
+    });
+  });
+
+  describe('two-factor login OTP attempts limit', () => {
+    it('should invalidate login OTP after five invalid attempts', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: true,
+        },
+      });
+
+      let challengeId: string | undefined;
+
+      await deleteOtpCooldown('two-factor-auth', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const loginResult = await authService.login(
+          testUser.email,
+          testUser.password,
+        );
+
+        expect(loginResult.requiresTwoFactor).toBe(true);
+
+        if (!loginResult.requiresTwoFactor) {
+          throw new Error(
+            'Test user did not require two-factor authentication',
+          );
+        }
+
+        challengeId = loginResult.challengeId;
+
+        const validCode = extractOtpFromLastMail();
+
+        const invalidCodes = [
+          '000001',
+          '000002',
+          '000003',
+          '000004',
+          '000005',
+        ].map((code) => (code === validCode ? '999999' : code));
+
+        for (const invalidCode of invalidCodes) {
+          await expect(
+            authService.verifyTwoFactorLogin(challengeId, invalidCode),
+          ).rejects.toThrow('Invalid two-factor authentication code');
+        }
+
+        await expect(
+          authService.verifyTwoFactorLogin(challengeId, validCode),
+        ).rejects.toThrow('Invalid two-factor authentication code');
+
+        const challenge = await twoFactorChallengeService.get(challengeId);
+
+        expect(challenge).not.toBeNull();
+      } finally {
+        if (challengeId !== undefined) {
+          await twoFactorChallengeService.delete(challengeId);
+        }
+
+        await prismaService.user.update({
+          where: {
+            email: testUser.email,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-auth', user.id);
+      }
+    });
+  });
+
+  describe('password reset OTP attempts limit', () => {
+    it('should invalidate password reset OTP after five invalid attempts', async () => {
+      await deleteOtpCooldown('password-reset', passwordResetUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await authService.startPasswordReset(passwordResetUser.email);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        const invalidCodes = [
+          '000001',
+          '000002',
+          '000003',
+          '000004',
+          '000005',
+        ].map((code) => (code === validCode ? '999999' : code));
+
+        for (const invalidCode of invalidCodes) {
+          await expect(
+            authService.verifyPasswordReset(
+              passwordResetUser.email,
+              invalidCode,
+            ),
+          ).rejects.toThrow('Invalid or expired password reset code');
+        }
+
+        await expect(
+          authService.verifyPasswordReset(passwordResetUser.email, validCode),
+        ).rejects.toThrow('Invalid or expired password reset code');
+      } finally {
+        await deleteOtpCooldown('password-reset', passwordResetUser.email);
+      }
+    });
+  });
+
+  describe('two-factor settings OTP attempts limit', () => {
+    it('should invalidate settings OTP after five invalid attempts', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      let challengeId: string | undefined;
+
+      await deleteOtpCooldown('two-factor-settings-enable', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const startResult = await authService.startTwoFactorSettingsChange(
+          user.id,
+          user.email,
+          'enable',
+        );
+
+        challengeId = startResult.challengeId;
+
+        expect(challengeId).toEqual(expect.any(String));
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const validCode = extractOtpFromLastMail();
+
+        const invalidCodes = [
+          '000001',
+          '000002',
+          '000003',
+          '000004',
+          '000005',
+        ].map((code) => (code === validCode ? '999999' : code));
+
+        for (const invalidCode of invalidCodes) {
+          await expect(
+            authService.confirmTwoFactorSettingsChange(
+              user.id,
+              challengeId,
+              invalidCode,
+            ),
+          ).rejects.toThrow('Invalid or expired verification code');
+        }
+
+        await expect(
+          authService.confirmTwoFactorSettingsChange(
+            user.id,
+            challengeId,
+            validCode,
+          ),
+        ).rejects.toThrow('Invalid or expired verification code');
+
+        const unchangedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(unchangedUser.twoFactorEnabled).toBe(false);
+
+        const challenge =
+          await twoFactorSettingsChallengeService.get(challengeId);
+
+        expect(challenge).not.toBeNull();
+      } finally {
+        if (challengeId !== undefined) {
+          await twoFactorSettingsChallengeService.delete(challengeId);
+        }
+
+        await prismaService.user.update({
+          where: {
+            id: user.id,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-settings-enable', user.id);
+      }
+    });
+  });
+
+  describe('password reset account enumeration protection', () => {
+    it('should return success without sending email for unknown account', async () => {
+      const unknownEmail = `unknown-password-reset-${testRunId}@example.com`;
+
+      await deleteUserByEmail(unknownEmail);
+
+      mailServiceMock.sendMail.mockClear();
+
+      const response = await request(app.getHttpServer())
+        .post('/auth/password-reset/start')
+        .send({
+          email: unknownEmail,
+        });
+
+      expect(response.status).toBe(204);
+
+      expect(response.body).toEqual({});
+
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+
+      const user = await prismaService.user.findUnique({
+        where: {
+          email: unknownEmail,
+        },
+      });
+
+      expect(user).toBeNull();
+    });
+  });
+
+  describe('registration OTP resend without pending session', () => {
+    it('should reject resend when registration session does not exist', async () => {
+      const email = `missing-registration-${testRunId}@example.com`;
+
+      await deleteUserByEmail(email);
+      await pendingRegistrationService.delete(email);
+      await deleteOtpCooldown('registration', email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      await expect(
+        authService.resendRegistrationOtp({
+          email,
+        }),
+      ).rejects.toThrow('Registration session has expired');
+
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('two-factor login OTP resend without challenge', () => {
+    it('should reject resend when login challenge does not exist', async () => {
+      const missingChallengeId = randomUUID();
+
+      mailServiceMock.sendMail.mockClear();
+
+      await expect(
+        authService.resendTwoFactorLoginOtp(missingChallengeId),
+      ).rejects.toThrow(
+        'Two-factor authentication challenge is invalid or expired',
+      );
+
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('two-factor settings OTP resend without challenge', () => {
+    it('should reject resend when settings challenge does not exist', async () => {
+      const missingChallengeId = randomUUID();
+
+      const user = await prismaService.user.findUniqueOrThrow({
+        where: {
+          email: testUser.email,
+        },
+      });
+
+      mailServiceMock.sendMail.mockClear();
+
+      await expect(
+        authService.resendTwoFactorSettingsOtp(user.id, missingChallengeId),
+      ).rejects.toThrow('Two-factor settings challenge is invalid or expired');
+
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('two-factor settings state conflicts', () => {
+    it('should reject enabling already enabled two-factor authentication', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: true,
+        },
+      });
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await expect(
+          authService.startTwoFactorSettingsChange(
+            user.id,
+            user.email,
+            'enable',
+          ),
+        ).rejects.toThrow('Two-factor authentication is already enabled');
+
+        expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+      } finally {
+        await prismaService.user.update({
+          where: {
+            id: user.id,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+      }
+    });
+
+    it('should reject disabling already disabled two-factor authentication', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      mailServiceMock.sendMail.mockClear();
+
+      await expect(
+        authService.startTwoFactorSettingsChange(
+          user.id,
+          user.email,
+          'disable',
+        ),
+      ).rejects.toThrow('Two-factor authentication is already disabled');
+
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('two-factor settings user identity validation', () => {
+    it('should reject settings change when user id and email do not match', async () => {
+      const secondUserEmail = `identity-second-user-${testRunId}@example.com`;
+
+      await deleteUserByEmail(secondUserEmail);
+
+      const passwordHash =
+        await passwordHasherService.hash('StrongPassword123!');
+
+      const secondUser = await prismaService.user.create({
+        data: {
+          email: secondUserEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      const primaryUser = await prismaService.user.findUniqueOrThrow({
+        where: {
+          email: testUser.email,
+        },
+      });
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        await expect(
+          authService.startTwoFactorSettingsChange(
+            primaryUser.id,
+            secondUser.email,
+            'enable',
+          ),
+        ).rejects.toThrow('User is not available');
+
+        expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+
+        const unchangedPrimaryUser = await prismaService.user.findUniqueOrThrow(
+          {
+            where: {
+              id: primaryUser.id,
+            },
+          },
+        );
+
+        const unchangedSecondUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: secondUser.id,
+          },
+        });
+
+        expect(unchangedPrimaryUser.twoFactorEnabled).toBe(false);
+
+        expect(unchangedSecondUser.twoFactorEnabled).toBe(false);
+      } finally {
+        await deleteUserByEmail(secondUserEmail);
+      }
+    });
+  });
+
+  describe('two-factor disable session revocation', () => {
+    it('should revoke all refresh sessions after disabling two-factor authentication', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      const firstLoginResult = await authService.login(
+        testUser.email,
+        testUser.password,
+      );
+
+      const secondLoginResult = await authService.login(
+        testUser.email,
+        testUser.password,
+      );
+
+      if (
+        firstLoginResult.requiresTwoFactor ||
+        secondLoginResult.requiresTwoFactor
+      ) {
+        throw new Error(
+          'Test user unexpectedly requires two-factor authentication',
+        );
+      }
+
+      const firstRefreshToken = firstLoginResult.refreshToken;
+
+      const secondRefreshToken = secondLoginResult.refreshToken;
+
+      await prismaService.user.update({
+        where: {
+          id: user.id,
+        },
+        data: {
+          twoFactorEnabled: true,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-settings-disable', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      let challengeId: string | undefined;
+
+      try {
+        const startResult = await authService.startTwoFactorSettingsChange(
+          user.id,
+          user.email,
+          'disable',
+        );
+
+        challengeId = startResult.challengeId;
+
+        expect(challengeId).toEqual(expect.any(String));
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const code = extractOtpFromLastMail();
+
+        await authService.confirmTwoFactorSettingsChange(
+          user.id,
+          challengeId,
+          code,
+        );
+
+        const updatedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(updatedUser.twoFactorEnabled).toBe(false);
+
+        await expect(authService.refresh(firstRefreshToken)).rejects.toThrow(
+          'Invalid refresh token',
+        );
+
+        await expect(authService.refresh(secondRefreshToken)).rejects.toThrow(
+          'Invalid refresh token',
+        );
+      } finally {
+        if (challengeId !== undefined) {
+          await twoFactorSettingsChallengeService.delete(challengeId);
+        }
+
+        await sessionService.deleteAllByUserId(user.id);
+
+        await prismaService.user.update({
+          where: {
+            id: user.id,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-settings-disable', user.id);
       }
     });
   });
