@@ -29,6 +29,12 @@ export class UsersService {
     });
   }
 
+  async updateEmail(userId: string, email: string): Promise<void> {
+    const normalizedEmail = this.normalizeEmail(email);
+
+    await this.usersRepository.updateEmail(userId, normalizedEmail);
+  }
+
   async updatePasswordHash(
     userId: string,
     passwordHash: string,

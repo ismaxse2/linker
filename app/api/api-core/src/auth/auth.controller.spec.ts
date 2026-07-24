@@ -86,6 +86,43 @@ describe('AuthController', () => {
 
     resendTwoFactorSettingsOtp:
       jest.fn<(userId: string, challengeId: string) => Promise<void>>(),
+
+    startEmailChange: jest.fn<
+      (
+        userId: string,
+        newEmail: string,
+        currentPassword: string,
+      ) => Promise<{
+        challengeId: string;
+        step: 'verify-current-email' | 'verify-new-email';
+      }>
+    >(),
+
+    verifyCurrentEmailChange: jest.fn<
+      (
+        userId: string,
+        challengeId: string,
+        code: string,
+      ) => Promise<{
+        challengeId: string;
+        step: 'verify-new-email';
+      }>
+    >(),
+
+    confirmEmailChange:
+      jest.fn<
+        (userId: string, challengeId: string, code: string) => Promise<void>
+      >(),
+
+    resendEmailChangeOtp: jest.fn<
+      (
+        userId: string,
+        challengeId: string,
+      ) => Promise<{
+        challengeId: string;
+        step: 'verify-current-email' | 'verify-new-email';
+      }>
+    >(),
   };
 
   const responseMock = {
@@ -149,6 +186,23 @@ describe('AuthController', () => {
     authServiceMock.resendTwoFactorLoginOtp.mockResolvedValue(undefined);
 
     authServiceMock.resendTwoFactorSettingsOtp.mockResolvedValue(undefined);
+
+    authServiceMock.startEmailChange.mockResolvedValue({
+      challengeId: 'email-change-challenge-id',
+      step: 'verify-new-email',
+    });
+
+    authServiceMock.verifyCurrentEmailChange.mockResolvedValue({
+      challengeId: 'email-change-challenge-id',
+      step: 'verify-new-email',
+    });
+
+    authServiceMock.confirmEmailChange.mockResolvedValue(undefined);
+
+    authServiceMock.resendEmailChangeOtp.mockResolvedValue({
+      challengeId: 'email-change-challenge-id',
+      step: 'verify-new-email',
+    });
 
     controller = new AuthController(
       authServiceMock as unknown as AuthService,
@@ -774,6 +828,151 @@ describe('AuthController', () => {
       );
 
       expect(result).toBeUndefined();
+    });
+  });
+
+  describe('email change', () => {
+    const authenticatedUser: AuthenticatedUser = {
+      id: 'user-id',
+      email: 'current@example.com',
+    };
+
+    const request = {
+      user: authenticatedUser,
+    };
+
+    describe('startEmailChange', () => {
+      it('should start email change', async () => {
+        const dto = {
+          newEmail: 'new@example.com',
+          currentPassword: 'StrongPassword123!',
+        };
+
+        const result = await controller.startEmailChange(
+          request as Parameters<AuthController['startEmailChange']>[0],
+          dto,
+        );
+
+        expect(authServiceMock.startEmailChange).toHaveBeenCalledWith(
+          'user-id',
+          'new@example.com',
+          'StrongPassword123!',
+        );
+
+        expect(result).toEqual({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-new-email',
+        });
+      });
+
+      it('should return current email verification step when 2FA is enabled', async () => {
+        authServiceMock.startEmailChange.mockResolvedValue({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-current-email',
+        });
+
+        const result = await controller.startEmailChange(
+          request as Parameters<AuthController['startEmailChange']>[0],
+          {
+            newEmail: 'new@example.com',
+            currentPassword: 'StrongPassword123!',
+          },
+        );
+
+        expect(result).toEqual({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-current-email',
+        });
+      });
+    });
+
+    describe('verifyCurrentEmailChange', () => {
+      it('should verify current email and return next step', async () => {
+        const dto = {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          code: '123456',
+        };
+
+        const result = await controller.verifyCurrentEmailChange(
+          request as Parameters<AuthController['verifyCurrentEmailChange']>[0],
+          dto,
+        );
+
+        expect(authServiceMock.verifyCurrentEmailChange).toHaveBeenCalledWith(
+          'user-id',
+          '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          '123456',
+        );
+
+        expect(result).toEqual({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-new-email',
+        });
+      });
+    });
+
+    describe('confirmEmailChange', () => {
+      it('should confirm email change', async () => {
+        const dto = {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          code: '654321',
+        };
+
+        const result = await controller.confirmEmailChange(
+          request as Parameters<AuthController['confirmEmailChange']>[0],
+          dto,
+        );
+
+        expect(authServiceMock.confirmEmailChange).toHaveBeenCalledWith(
+          'user-id',
+          '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          '654321',
+        );
+
+        expect(result).toBeUndefined();
+      });
+    });
+
+    describe('resendEmailChangeOtp', () => {
+      it('should resend email change OTP', async () => {
+        const dto = {
+          challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        };
+
+        const result = await controller.resendEmailChangeOtp(
+          request as Parameters<AuthController['resendEmailChangeOtp']>[0],
+          dto,
+        );
+
+        expect(authServiceMock.resendEmailChangeOtp).toHaveBeenCalledWith(
+          'user-id',
+          '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+        );
+
+        expect(result).toEqual({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-new-email',
+        });
+      });
+
+      it('should return the current challenge step', async () => {
+        authServiceMock.resendEmailChangeOtp.mockResolvedValue({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-current-email',
+        });
+
+        const result = await controller.resendEmailChangeOtp(
+          request as Parameters<AuthController['resendEmailChangeOtp']>[0],
+          {
+            challengeId: '3f77d07a-90f7-4dce-b7bd-58dba713b8f7',
+          },
+        );
+
+        expect(result).toEqual({
+          challengeId: 'email-change-challenge-id',
+          step: 'verify-current-email',
+        });
+      });
     });
   });
 });

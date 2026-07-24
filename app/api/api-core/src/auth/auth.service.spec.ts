@@ -13,18 +13,26 @@ import { TokenService } from './token/token.service';
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 import { TwoFactorSettingsChallengeService } from './two-factor/two-factor-settings-challenge.service';
+import { EmailChangeChallengeService } from './email-change/email-change-challenge.service';
 
 describe('AuthService', () => {
   let service: AuthService;
 
   const usersServiceMock = {
+    findById: jest.fn<(userId: string) => Promise<User | null>>(),
+
     findByEmail: jest.fn<(email: string) => Promise<User | null>>(),
+
     create:
       jest.fn<
         (data: { email: string; passwordHash: string }) => Promise<User>
       >(),
+
+    updateEmail: jest.fn<(userId: string, email: string) => Promise<void>>(),
+
     updatePasswordHash:
       jest.fn<(userId: string, passwordHash: string) => Promise<void>>(),
+
     updateTwoFactorEnabled:
       jest.fn<(userId: string, enabled: boolean) => Promise<void>>(),
   };
@@ -159,6 +167,41 @@ describe('AuthService', () => {
     delete: jest.fn<(challengeId: string) => Promise<void>>(),
   };
 
+  const emailChangeChallengeServiceMock = {
+    create:
+      jest.fn<
+        (data: {
+          userId: string;
+          currentEmail: string;
+          newEmail: string;
+          step: 'verify-current-email' | 'verify-new-email';
+        }) => Promise<string>
+      >(),
+
+    get: jest.fn<
+      (challengeId: string) => Promise<{
+        userId: string;
+        currentEmail: string;
+        newEmail: string;
+        step: 'verify-current-email' | 'verify-new-email';
+      } | null>
+    >(),
+
+    update: jest.fn<
+      (
+        challengeId: string,
+        data: {
+          userId: string;
+          currentEmail: string;
+          newEmail: string;
+          step: 'verify-current-email' | 'verify-new-email';
+        },
+      ) => Promise<void>
+    >(),
+
+    delete: jest.fn<(challengeId: string) => Promise<void>>(),
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -227,6 +270,24 @@ describe('AuthService', () => {
 
     usersServiceMock.updateTwoFactorEnabled.mockResolvedValue(undefined);
 
+    emailChangeChallengeServiceMock.create.mockResolvedValue(
+      'email-change-challenge-id',
+    );
+
+    emailChangeChallengeServiceMock.get.mockResolvedValue(null);
+
+    emailChangeChallengeServiceMock.update.mockResolvedValue(undefined);
+
+    emailChangeChallengeServiceMock.delete.mockResolvedValue(undefined);
+
+    usersServiceMock.findById.mockResolvedValue(null);
+    usersServiceMock.findByEmail.mockResolvedValue(null);
+    usersServiceMock.updateEmail.mockResolvedValue(undefined);
+
+    sessionServiceMock.deleteAllByUserId.mockResolvedValue(undefined);
+
+    emailChangeChallengeServiceMock.delete.mockResolvedValue(undefined);
+
     service = new AuthService(
       usersServiceMock as unknown as UsersService,
       passwordHasherServiceMock,
@@ -237,6 +298,7 @@ describe('AuthService', () => {
       passwordResetChallengeServiceMock as unknown as PasswordResetChallengeService,
       twoFactorChallengeServiceMock as unknown as TwoFactorChallengeService,
       twoFactorSettingsChallengeServiceMock as unknown as TwoFactorSettingsChallengeService,
+      emailChangeChallengeServiceMock as unknown as EmailChangeChallengeService,
       sessionServiceMock as unknown as SessionService,
       tokenServiceMock as unknown as TokenService,
     );
@@ -1725,6 +1787,204 @@ describe('AuthService', () => {
       ).rejects.toThrow('Cooldown active');
 
       expect(otpServiceMock.generate).not.toHaveBeenCalled();
+      expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('verifyCurrentEmailChange', () => {
+    it('should verify current email and send OTP to new email', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-current-email',
+      });
+
+      otpServiceMock.verify.mockResolvedValue(true);
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      const result = await service.verifyCurrentEmailChange(
+        'user-id',
+        'challenge-id',
+        '123456',
+      );
+
+      expect(otpServiceMock.verify).toHaveBeenCalledWith(
+        'email-change',
+        'challenge-id',
+        '123456',
+      );
+
+      expect(emailChangeChallengeServiceMock.update).toHaveBeenCalledWith(
+        'challenge-id',
+        {
+          userId: 'user-id',
+          currentEmail: 'current@example.com',
+          newEmail: 'new@example.com',
+          step: 'verify-new-email',
+        },
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'email-change',
+        'challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'new@example.com',
+        }),
+      );
+
+      expect(result).toEqual({
+        challengeId: 'challenge-id',
+        step: 'verify-new-email',
+      });
+    });
+  });
+
+  describe('confirmEmailChange', () => {
+    it('should update email and revoke all sessions', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-new-email',
+      });
+
+      otpServiceMock.verify.mockResolvedValue(true);
+
+      usersServiceMock.findById.mockResolvedValue({
+        id: 'user-id',
+        email: 'current@example.com',
+        passwordHash: 'password-hash',
+        twoFactorEnabled: false,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+
+      usersServiceMock.findByEmail.mockResolvedValue(null);
+
+      await service.confirmEmailChange('user-id', 'challenge-id', '123456');
+
+      expect(otpServiceMock.verify).toHaveBeenCalledWith(
+        'email-change',
+        'challenge-id',
+        '123456',
+      );
+
+      expect(usersServiceMock.updateEmail).toHaveBeenCalledWith(
+        'user-id',
+        'new@example.com',
+      );
+
+      expect(sessionServiceMock.deleteAllByUserId).toHaveBeenCalledWith(
+        'user-id',
+      );
+
+      expect(emailChangeChallengeServiceMock.delete).toHaveBeenCalledWith(
+        'challenge-id',
+      );
+    });
+
+    it('should reject confirmation before new email verification step', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-current-email',
+      });
+
+      await expect(
+        service.confirmEmailChange('user-id', 'challenge-id', '123456'),
+      ).rejects.toThrow('Email change challenge is invalid or expired');
+
+      expect(usersServiceMock.updateEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resendEmailChangeOtp', () => {
+    it('should resend OTP to current email', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-current-email',
+      });
+
+      otpServiceMock.generate.mockResolvedValue('123456');
+
+      const result = await service.resendEmailChangeOtp(
+        'user-id',
+        'challenge-id',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'email-change',
+        'user-id',
+      );
+
+      expect(otpServiceMock.generate).toHaveBeenCalledWith(
+        'email-change',
+        'challenge-id',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'current@example.com',
+        }),
+      );
+
+      expect(result).toEqual({
+        challengeId: 'challenge-id',
+        step: 'verify-current-email',
+      });
+    });
+
+    it('should resend OTP to new email', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-new-email',
+      });
+
+      otpServiceMock.generate.mockResolvedValue('654321');
+
+      const result = await service.resendEmailChangeOtp(
+        'user-id',
+        'challenge-id',
+      );
+
+      expect(otpCooldownServiceMock.assertCanSend).toHaveBeenCalledWith(
+        'email-change',
+        'new@example.com',
+      );
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'new@example.com',
+        }),
+      );
+
+      expect(result).toEqual({
+        challengeId: 'challenge-id',
+        step: 'verify-new-email',
+      });
+    });
+
+    it('should reject challenge owned by another user', async () => {
+      emailChangeChallengeServiceMock.get.mockResolvedValue({
+        userId: 'another-user-id',
+        currentEmail: 'current@example.com',
+        newEmail: 'new@example.com',
+        step: 'verify-new-email',
+      });
+
+      await expect(
+        service.resendEmailChangeOtp('user-id', 'challenge-id'),
+      ).rejects.toThrow('Email change challenge is invalid or expired');
+
       expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
     });
   });

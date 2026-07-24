@@ -23,6 +23,9 @@ import {
   TwoFactorSettingsAction,
   TwoFactorSettingsChallengeService,
 } from './two-factor/two-factor-settings-challenge.service';
+import { emailChangeCurrentOtpTemplate } from '../mail/templates/email-change-current-otp.template';
+import { emailChangeNewOtpTemplate } from '../mail/templates/email-change-new-otp.template';
+import { EmailChangeChallengeService } from './email-change/email-change-challenge.service';
 
 const OTP_EXPIRES_IN_MINUTES = 10;
 
@@ -65,6 +68,11 @@ type CompleteLoginResult = {
   refreshToken: string;
 };
 
+type StartEmailChangeResult = {
+  challengeId: string;
+  step: 'verify-current-email' | 'verify-new-email';
+};
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -77,6 +85,7 @@ export class AuthService {
     private readonly passwordResetChallengeService: PasswordResetChallengeService,
     private readonly twoFactorChallengeService: TwoFactorChallengeService,
     private readonly twoFactorSettingsChallengeService: TwoFactorSettingsChallengeService,
+    private readonly emailChangeChallengeService: EmailChangeChallengeService,
     private readonly sessionService: SessionService,
     private readonly tokenService: TokenService,
   ) {}
@@ -568,6 +577,282 @@ export class AuthService {
       to: challenge.email,
       ...template,
     });
+  }
+
+  async startEmailChange(
+    authenticatedUserId: string,
+    newEmailValue: string,
+    currentPassword: string,
+  ): Promise<StartEmailChangeResult> {
+    const newEmail = this.normalizeEmail(newEmailValue);
+
+    const user = await this.usersService.findById(authenticatedUserId);
+
+    if (user === null) {
+      throw new UnauthorizedException('User is not available');
+    }
+
+    if (newEmail === user.email) {
+      throw new ConflictException(
+        'New email must be different from current email',
+      );
+    }
+
+    const existingUser = await this.usersService.findByEmail(newEmail);
+
+    if (existingUser !== null) {
+      throw new ConflictException('User with this email already exists');
+    }
+
+    const passwordIsValid = await this.passwordHasherService.verify(
+      user.passwordHash,
+      currentPassword,
+    );
+
+    if (!passwordIsValid) {
+      throw new UnauthorizedException('Invalid current password');
+    }
+
+    const step = user.twoFactorEnabled
+      ? 'verify-current-email'
+      : 'verify-new-email';
+
+    const cooldownIdentifier =
+      step === 'verify-current-email' ? user.id : newEmail;
+
+    await this.otpCooldownService.assertCanSend(
+      'email-change',
+      cooldownIdentifier,
+    );
+
+    const challengeId = await this.emailChangeChallengeService.create({
+      userId: user.id,
+      currentEmail: user.email,
+      newEmail,
+      step,
+    });
+
+    const destinationEmail =
+      step === 'verify-current-email' ? user.email : newEmail;
+
+    const code = await this.otpService.generate('email-change', challengeId);
+
+    const template =
+      step === 'verify-current-email'
+        ? emailChangeCurrentOtpTemplate({
+            code,
+            expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+          })
+        : emailChangeNewOtpTemplate({
+            code,
+            expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+          });
+
+    try {
+      await this.mailService.sendMail({
+        to: destinationEmail,
+        ...template,
+      });
+    } catch (error: unknown) {
+      await this.emailChangeChallengeService.delete(challengeId);
+
+      throw error;
+    }
+
+    return {
+      challengeId,
+      step,
+    };
+  }
+
+  async verifyCurrentEmailChange(
+    authenticatedUserId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<{
+    challengeId: string;
+    step: 'verify-new-email';
+  }> {
+    const challenge = await this.emailChangeChallengeService.get(challengeId);
+
+    if (
+      challenge === null ||
+      challenge.userId !== authenticatedUserId ||
+      challenge.step !== 'verify-current-email'
+    ) {
+      throw new UnauthorizedException(
+        'Email change challenge is invalid or expired',
+      );
+    }
+
+    const isCodeValid = await this.otpService.verify(
+      'email-change',
+      challengeId,
+      code,
+    );
+
+    if (!isCodeValid) {
+      throw new UnauthorizedException('Invalid or expired verification code');
+    }
+
+    const existingUser = await this.usersService.findByEmail(
+      challenge.newEmail,
+    );
+
+    if (existingUser !== null) {
+      await this.emailChangeChallengeService.delete(challengeId);
+
+      throw new ConflictException('User with this email already exists');
+    }
+
+    await this.otpCooldownService.assertCanSend(
+      'email-change',
+      challenge.newEmail,
+    );
+
+    const updatedChallenge = {
+      ...challenge,
+      step: 'verify-new-email' as const,
+    };
+
+    await this.emailChangeChallengeService.update(
+      challengeId,
+      updatedChallenge,
+    );
+
+    const newCode = await this.otpService.generate('email-change', challengeId);
+
+    const template = emailChangeNewOtpTemplate({
+      code: newCode,
+      expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+    });
+
+    try {
+      await this.mailService.sendMail({
+        to: challenge.newEmail,
+        ...template,
+      });
+    } catch (error: unknown) {
+      await this.emailChangeChallengeService.delete(challengeId);
+
+      throw error;
+    }
+
+    return {
+      challengeId,
+      step: 'verify-new-email',
+    };
+  }
+
+  async confirmEmailChange(
+    authenticatedUserId: string,
+    challengeId: string,
+    code: string,
+  ): Promise<void> {
+    const challenge = await this.emailChangeChallengeService.get(challengeId);
+
+    if (
+      challenge === null ||
+      challenge.userId !== authenticatedUserId ||
+      challenge.step !== 'verify-new-email'
+    ) {
+      throw new UnauthorizedException(
+        'Email change challenge is invalid or expired',
+      );
+    }
+
+    const isCodeValid = await this.otpService.verify(
+      'email-change',
+      challengeId,
+      code,
+    );
+
+    if (!isCodeValid) {
+      throw new UnauthorizedException('Invalid or expired verification code');
+    }
+
+    const currentUser = await this.usersService.findById(authenticatedUserId);
+
+    if (currentUser === null || currentUser.email !== challenge.currentEmail) {
+      await this.emailChangeChallengeService.delete(challengeId);
+
+      throw new UnauthorizedException(
+        'Email change challenge is invalid or expired',
+      );
+    }
+
+    const existingUser = await this.usersService.findByEmail(
+      challenge.newEmail,
+    );
+
+    if (existingUser !== null && existingUser.id !== authenticatedUserId) {
+      await this.emailChangeChallengeService.delete(challengeId);
+
+      throw new ConflictException('User with this email already exists');
+    }
+
+    await this.usersService.updateEmail(
+      authenticatedUserId,
+      challenge.newEmail,
+    );
+
+    await this.sessionService.deleteAllByUserId(authenticatedUserId);
+
+    await this.emailChangeChallengeService.delete(challengeId);
+  }
+
+  async resendEmailChangeOtp(
+    authenticatedUserId: string,
+    challengeId: string,
+  ): Promise<{
+    challengeId: string;
+    step: 'verify-current-email' | 'verify-new-email';
+  }> {
+    const challenge = await this.emailChangeChallengeService.get(challengeId);
+
+    if (challenge === null || challenge.userId !== authenticatedUserId) {
+      throw new UnauthorizedException(
+        'Email change challenge is invalid or expired',
+      );
+    }
+
+    const destinationEmail =
+      challenge.step === 'verify-current-email'
+        ? challenge.currentEmail
+        : challenge.newEmail;
+
+    const cooldownIdentifier =
+      challenge.step === 'verify-current-email'
+        ? challenge.userId
+        : challenge.newEmail;
+
+    await this.otpCooldownService.assertCanSend(
+      'email-change',
+      cooldownIdentifier,
+    );
+
+    const code = await this.otpService.generate('email-change', challengeId);
+
+    const template =
+      challenge.step === 'verify-current-email'
+        ? emailChangeCurrentOtpTemplate({
+            code,
+            expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+          })
+        : emailChangeNewOtpTemplate({
+            code,
+            expiresInMinutes: OTP_EXPIRES_IN_MINUTES,
+          });
+
+    await this.mailService.sendMail({
+      to: destinationEmail,
+      ...template,
+    });
+
+    return {
+      challengeId,
+      step: challenge.step,
+    };
   }
 
   private normalizeEmail(email: string): string {

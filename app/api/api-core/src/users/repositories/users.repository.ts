@@ -12,6 +12,8 @@ export abstract class UsersRepository {
 
   abstract create(data: CreateUserData): Promise<User>;
 
+  abstract updateEmail(userId: string, email: string): Promise<void>;
+
   abstract updatePasswordHash(
     userId: string,
     passwordHash: string,

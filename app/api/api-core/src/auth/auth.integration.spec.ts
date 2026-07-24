@@ -2123,6 +2123,381 @@ describe('Auth (integration)', () => {
     });
   });
 
+  describe('email change', () => {
+    it('should change email without 2FA and revoke existing sessions', async () => {
+      const originalEmail = `email-change-${testRunId}@example.com`;
+      const newEmail = `email-change-new-${testRunId}@example.com`;
+      const password = 'StrongPassword123!';
+
+      await deleteUserByEmail(originalEmail);
+      await deleteUserByEmail(newEmail);
+      await deleteOtpCooldown('email-change', newEmail);
+
+      const passwordHash = await passwordHasherService.hash(password);
+
+      const user = await prismaService.user.create({
+        data: {
+          email: originalEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      let challengeId: string | undefined;
+
+      try {
+        const loginResult = await authService.login(originalEmail, password);
+
+        expect(loginResult.requiresTwoFactor).toBe(false);
+
+        if (loginResult.requiresTwoFactor) {
+          throw new Error(
+            'Email change test user unexpectedly requires two-factor authentication',
+          );
+        }
+
+        const oldAccessToken = loginResult.accessToken;
+        const oldRefreshToken = loginResult.refreshToken;
+
+        mailServiceMock.sendMail.mockClear();
+
+        const startResponse = await request(app.getHttpServer())
+          .post('/auth/email-change/start')
+          .set('Authorization', `Bearer ${oldAccessToken}`)
+          .send({
+            newEmail,
+            currentPassword: password,
+          });
+
+        expect(startResponse.status).toBe(200);
+
+        expect(startResponse.body).toEqual({
+          challengeId: expect.any(String),
+          step: 'verify-new-email',
+        });
+
+        const startBody = startResponse.body as {
+          challengeId: string;
+          step: 'verify-new-email';
+        };
+
+        challengeId = startBody.challengeId;
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: newEmail,
+            subject: expect.any(String),
+            text: expect.any(String),
+            html: expect.any(String),
+          }),
+        );
+
+        const code = extractOtpFromLastMail();
+
+        const confirmResponse = await request(app.getHttpServer())
+          .post('/auth/email-change/confirm')
+          .set('Authorization', `Bearer ${oldAccessToken}`)
+          .send({
+            challengeId,
+            code,
+          });
+
+        expect(confirmResponse.status).toBe(204);
+
+        const updatedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(updatedUser.email).toBe(newEmail);
+
+        const userWithOldEmail = await prismaService.user.findUnique({
+          where: {
+            email: originalEmail,
+          },
+        });
+
+        expect(userWithOldEmail).toBeNull();
+
+        const meResponse = await request(app.getHttpServer())
+          .get('/auth/me')
+          .set('Authorization', `Bearer ${oldAccessToken}`);
+
+        expect(meResponse.status).toBe(200);
+
+        expect(meResponse.body).toEqual({
+          id: user.id,
+          email: newEmail,
+        });
+
+        await expect(authService.refresh(oldRefreshToken)).rejects.toThrow(
+          'Invalid refresh token',
+        );
+
+        await expect(
+          authService.login(originalEmail, password),
+        ).rejects.toThrow('Invalid email or password');
+
+        const newLoginResult = await authService.login(newEmail, password);
+
+        expect(newLoginResult.requiresTwoFactor).toBe(false);
+
+        if (newLoginResult.requiresTwoFactor) {
+          throw new Error(
+            'User unexpectedly requires two-factor authentication',
+          );
+        }
+
+        expect(newLoginResult.accessToken).toEqual(expect.any(String));
+
+        expect(newLoginResult.refreshToken).toEqual(expect.any(String));
+      } finally {
+        await sessionService.deleteAllByUserId(user.id);
+
+        await deleteOtpCooldown('email-change', newEmail);
+
+        await deleteUserByEmail(originalEmail);
+        await deleteUserByEmail(newEmail);
+      }
+    });
+
+    it('should verify current and new email when 2FA is enabled', async () => {
+      const originalEmail = `email-change-2fa-${testRunId}@example.com`;
+      const newEmail = `email-change-2fa-new-${testRunId}@example.com`;
+      const password = 'StrongPassword123!';
+
+      await deleteUserByEmail(originalEmail);
+      await deleteUserByEmail(newEmail);
+
+      const passwordHash = await passwordHasherService.hash(password);
+
+      const user = await prismaService.user.create({
+        data: {
+          email: originalEmail,
+          passwordHash,
+          twoFactorEnabled: true,
+        },
+      });
+
+      await deleteOtpCooldown('email-change', user.id);
+      await deleteOtpCooldown('email-change', newEmail);
+
+      const accessToken = await tokenService.createAccessToken(
+        user.id,
+        originalEmail,
+      );
+
+      try {
+        mailServiceMock.sendMail.mockClear();
+
+        const startResponse = await request(app.getHttpServer())
+          .post('/auth/email-change/start')
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({
+            newEmail,
+            currentPassword: password,
+          });
+
+        expect(startResponse.status).toBe(200);
+
+        expect(startResponse.body).toEqual({
+          challengeId: expect.any(String),
+          step: 'verify-current-email',
+        });
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        expect(mailServiceMock.sendMail).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            to: originalEmail,
+          }),
+        );
+
+        const startBody = startResponse.body as {
+          challengeId: string;
+          step: 'verify-current-email';
+        };
+
+        const currentEmailCode = extractOtpFromLastMail();
+
+        await deleteOtpCooldown('email-change', newEmail);
+
+        const verifyCurrentResponse = await request(app.getHttpServer())
+          .post('/auth/email-change/verify-current')
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({
+            challengeId: startBody.challengeId,
+            code: currentEmailCode,
+          });
+
+        expect(verifyCurrentResponse.status).toBe(200);
+
+        expect(verifyCurrentResponse.body).toEqual({
+          challengeId: startBody.challengeId,
+          step: 'verify-new-email',
+        });
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(2);
+
+        expect(mailServiceMock.sendMail).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            to: newEmail,
+          }),
+        );
+
+        const newEmailCode = extractOtpFromLastMail();
+
+        const confirmResponse = await request(app.getHttpServer())
+          .post('/auth/email-change/confirm')
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({
+            challengeId: startBody.challengeId,
+            code: newEmailCode,
+          });
+
+        expect(confirmResponse.status).toBe(204);
+
+        const updatedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(updatedUser.email).toBe(newEmail);
+        expect(updatedUser.twoFactorEnabled).toBe(true);
+
+        const meResponse = await request(app.getHttpServer())
+          .get('/auth/me')
+          .set('Authorization', `Bearer ${accessToken}`);
+
+        expect(meResponse.status).toBe(200);
+
+        expect(meResponse.body).toEqual({
+          id: user.id,
+          email: newEmail,
+        });
+      } finally {
+        await sessionService.deleteAllByUserId(user.id);
+
+        await deleteOtpCooldown('email-change', user.id);
+        await deleteOtpCooldown('email-change', newEmail);
+
+        await deleteUserByEmail(originalEmail);
+        await deleteUserByEmail(newEmail);
+      }
+    });
+
+    it('should reject email change with invalid current password', async () => {
+      const email = `email-change-password-${testRunId}@example.com`;
+      const newEmail = `email-change-password-new-${testRunId}@example.com`;
+      const password = 'StrongPassword123!';
+
+      await deleteUserByEmail(email);
+      await deleteUserByEmail(newEmail);
+
+      const passwordHash = await passwordHasherService.hash(password);
+
+      const user = await prismaService.user.create({
+        data: {
+          email,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      const accessToken = await tokenService.createAccessToken(user.id, email);
+
+      try {
+        mailServiceMock.sendMail.mockClear();
+
+        const response = await request(app.getHttpServer())
+          .post('/auth/email-change/start')
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({
+            newEmail,
+            currentPassword: 'WrongPassword123!',
+          });
+
+        expect(response.status).toBe(401);
+
+        expect(response.body).toEqual(
+          expect.objectContaining({
+            statusCode: 401,
+            message: 'Invalid current password',
+          }),
+        );
+
+        expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+
+        const unchangedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(unchangedUser.email).toBe(email);
+      } finally {
+        await deleteOtpCooldown('email-change', newEmail);
+
+        await deleteUserByEmail(email);
+        await deleteUserByEmail(newEmail);
+      }
+    });
+
+    it('should reject email change when new email is already occupied', async () => {
+      const email = `email-change-owner-${testRunId}@example.com`;
+      const occupiedEmail = `email-change-occupied-${testRunId}@example.com`;
+      const password = 'StrongPassword123!';
+
+      await deleteUserByEmail(email);
+      await deleteUserByEmail(occupiedEmail);
+
+      const passwordHash = await passwordHasherService.hash(password);
+
+      const user = await prismaService.user.create({
+        data: {
+          email,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      await prismaService.user.create({
+        data: {
+          email: occupiedEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      try {
+        mailServiceMock.sendMail.mockClear();
+
+        await expect(
+          authService.startEmailChange(user.id, occupiedEmail, password),
+        ).rejects.toThrow('User with this email already exists');
+
+        expect(mailServiceMock.sendMail).not.toHaveBeenCalled();
+
+        const unchangedUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            id: user.id,
+          },
+        });
+
+        expect(unchangedUser.email).toBe(email);
+      } finally {
+        await deleteOtpCooldown('email-change', occupiedEmail);
+
+        await deleteUserByEmail(email);
+        await deleteUserByEmail(occupiedEmail);
+      }
+    });
+  });
+
   async function login(): Promise<SupertestResponse> {
     return request(app.getHttpServer()).post('/auth/login').send({
       email: testUser.email,

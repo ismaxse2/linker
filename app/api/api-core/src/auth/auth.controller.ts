@@ -25,6 +25,10 @@ import { VerifyPasswordResetDto } from './dto/verify-password-reset.dto';
 import { CompletePasswordResetDto } from './dto/complete-password-reset.dto';
 import { ConfirmTwoFactorSettingsDto } from './dto/confirm-two-factor-settings.dto';
 import { ResendTwoFactorOtpDto } from './dto/resend-two-factor-otp.dto';
+import { StartEmailChangeDto } from './dto/start-email-change.dto';
+import { VerifyCurrentEmailChangeDto } from './dto/verify-current-email-change.dto';
+import { ConfirmEmailChangeDto } from './dto/confirm-email-change.dto';
+import { ResendEmailChangeOtpDto } from './dto/resend-email-change-otp.dto';
 import { LoginDto } from './dto/login.dto';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -370,6 +374,94 @@ export class AuthController {
     @Body() dto: ResendTwoFactorOtpDto,
   ): Promise<void> {
     await this.authService.resendTwoFactorSettingsOtp(
+      request.user.id,
+      dto.challengeId,
+    );
+  }
+
+  @Post('email-change/start')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async startEmailChange(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: StartEmailChangeDto,
+  ): Promise<{
+    challengeId: string;
+    step: 'verify-current-email' | 'verify-new-email';
+  }> {
+    return this.authService.startEmailChange(
+      request.user.id,
+      dto.newEmail,
+      dto.currentPassword,
+    );
+  }
+
+  @Post('email-change/verify-current')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async verifyCurrentEmailChange(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: VerifyCurrentEmailChangeDto,
+  ): Promise<{
+    challengeId: string;
+    step: 'verify-new-email';
+  }> {
+    return this.authService.verifyCurrentEmailChange(
+      request.user.id,
+      dto.challengeId,
+      dto.code,
+    );
+  }
+
+  @Post('email-change/confirm')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Throttle({
+    default: {
+      limit: 10,
+      ttl: 60_000,
+    },
+  })
+  async confirmEmailChange(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ConfirmEmailChangeDto,
+  ): Promise<void> {
+    await this.authService.confirmEmailChange(
+      request.user.id,
+      dto.challengeId,
+      dto.code,
+    );
+  }
+
+  @Post('email-change/resend')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Throttle({
+    default: {
+      limit: 3,
+      ttl: 60_000,
+    },
+  })
+  async resendEmailChangeOtp(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ResendEmailChangeOtpDto,
+  ): Promise<{
+    challengeId: string;
+    step: 'verify-current-email' | 'verify-new-email';
+  }> {
+    return this.authService.resendEmailChangeOtp(
       request.user.id,
       dto.challengeId,
     );
