@@ -238,5 +238,53 @@ describe('OtpService', () => {
         'otp:registration:user@example.com',
       );
     });
+
+    it('should allow valid code on the fifth attempt', async () => {
+      const code = await service.generate(
+        'registration',
+        'fifth-attempt@example.com',
+      );
+
+      const storedHash = redisServiceMock.set.mock.calls[0][1];
+
+      jest.clearAllMocks();
+
+      redisServiceMock.get.mockResolvedValue(storedHash);
+      redisServiceMock.increment
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3)
+        .mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(5);
+
+      redisServiceMock.expire.mockResolvedValue(undefined);
+      redisServiceMock.delete.mockResolvedValue(undefined);
+
+      const invalidCodes = ['000001', '000002', '000003', '000004'].map(
+        (invalidCode) => (invalidCode === code ? '999999' : invalidCode),
+      );
+
+      for (const invalidCode of invalidCodes) {
+        await expect(
+          service.verify(
+            'registration',
+            'fifth-attempt@example.com',
+            invalidCode,
+          ),
+        ).resolves.toBe(false);
+      }
+
+      await expect(
+        service.verify('registration', 'fifth-attempt@example.com', code),
+      ).resolves.toBe(true);
+
+      expect(redisServiceMock.delete).toHaveBeenCalledWith(
+        'otp:registration:fifth-attempt@example.com',
+      );
+
+      expect(redisServiceMock.delete).toHaveBeenCalledWith(
+        'otp:registration:fifth-attempt@example.com:attempts',
+      );
+    });
   });
 });

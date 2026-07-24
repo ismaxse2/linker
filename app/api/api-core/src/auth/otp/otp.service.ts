@@ -22,9 +22,11 @@ export class OtpService {
 
   async generate(purpose: OtpPurpose, identifier: string): Promise<string> {
     const normalizedIdentifier = this.normalizeIdentifier(identifier);
+
     const code = this.generateCode();
 
     const otpKey = this.buildOtpKey(purpose, normalizedIdentifier);
+
     const attemptsKey = this.buildAttemptsKey(purpose, normalizedIdentifier);
 
     const codeHash = this.hashCode(purpose, normalizedIdentifier, code);
@@ -44,6 +46,7 @@ export class OtpService {
     const normalizedIdentifier = this.normalizeIdentifier(identifier);
 
     const otpKey = this.buildOtpKey(purpose, normalizedIdentifier);
+
     const attemptsKey = this.buildAttemptsKey(purpose, normalizedIdentifier);
 
     const storedHash = await this.redisService.get(otpKey);
@@ -58,22 +61,21 @@ export class OtpService {
       await this.redisService.expire(attemptsKey, OTP_TTL_SECONDS);
     }
 
-    if (attempts >= OTP_MAX_ATTEMPTS) {
-      await this.deleteChallenge(otpKey, attemptsKey);
-      return false;
-    }
-
     const receivedHash = this.hashCode(purpose, normalizedIdentifier, code);
 
     const isValid = this.compareHashes(storedHash, receivedHash);
 
-    if (!isValid) {
-      return false;
+    if (isValid) {
+      await this.deleteChallenge(otpKey, attemptsKey);
+
+      return true;
     }
 
-    await this.deleteChallenge(otpKey, attemptsKey);
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      await this.deleteChallenge(otpKey, attemptsKey);
+    }
 
-    return true;
+    return false;
   }
 
   private generateCode(): string {
@@ -95,6 +97,7 @@ export class OtpService {
 
   private compareHashes(storedHash: string, receivedHash: string): boolean {
     const storedBuffer = Buffer.from(storedHash, 'hex');
+
     const receivedBuffer = Buffer.from(receivedHash, 'hex');
 
     if (storedBuffer.length !== receivedBuffer.length) {
