@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma } from '../../generated/prisma/client';
 
+import {
+  Prisma,
+  CardBlock as PrismaCardBlock,
+} from '../../generated/prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CardBlockData } from '../entities/card-block-data.types';
 import { CardBlock } from '../entities/card-block.entity';
@@ -16,17 +19,48 @@ export class PrismaCardBlocksRepository extends CardBlocksRepository {
     super();
   }
 
-  async create(data: CreateCardBlockData): Promise<CardBlock> {
-    const block = await this.prisma.cardBlock.create({
-      data: {
-        cardId: data.cardId,
-        type: data.type,
-        position: data.position,
-        data: data.data as unknown as Prisma.InputJsonValue,
-      },
-    });
+  async createAtEnd(
+    data: CreateCardBlockData,
+    maxBlocks: number,
+  ): Promise<CardBlock | null> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockCard(transaction, data.cardId);
 
-    return CardBlockMapper.toDomain(block);
+      const blocksCount = await transaction.cardBlock.count({
+        where: {
+          cardId: data.cardId,
+        },
+      });
+
+      if (blocksCount >= maxBlocks) {
+        return null;
+      }
+
+      const positionAggregate = await transaction.cardBlock.aggregate({
+        where: {
+          cardId: data.cardId,
+        },
+        _max: {
+          position: true,
+        },
+      });
+
+      const position =
+        positionAggregate._max.position === null
+          ? 0
+          : positionAggregate._max.position + 1;
+
+      const block = await transaction.cardBlock.create({
+        data: {
+          cardId: data.cardId,
+          type: data.type,
+          position,
+          data: data.data as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      return CardBlockMapper.toDomain(block);
+    });
   }
 
   async findByCardId(cardId: string): Promise<CardBlock[]> {
@@ -76,49 +110,40 @@ export class PrismaCardBlocksRepository extends CardBlocksRepository {
     }
   }
 
-  async remove(id: string): Promise<boolean> {
-    try {
-      await this.prisma.cardBlock.delete({
+  async removeAndNormalize(cardId: string, blockId: string): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockCard(transaction, cardId);
+
+      const block = await transaction.cardBlock.findFirst({
         where: {
-          id,
+          id: blockId,
+          cardId,
         },
       });
 
-      return true;
-    } catch (error: unknown) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2025'
-      ) {
+      if (!block) {
         return false;
       }
 
-      throw error;
-    }
-  }
+      await transaction.cardBlock.delete({
+        where: {
+          id: blockId,
+        },
+      });
 
-  async normalizePositions(cardId: string): Promise<void> {
-    const blocks = await this.prisma.cardBlock.findMany({
-      where: {
-        cardId,
-      },
-      orderBy: {
-        position: 'asc',
-      },
+      const remainingBlocks = await transaction.cardBlock.findMany({
+        where: {
+          cardId,
+        },
+        orderBy: {
+          position: 'asc',
+        },
+      });
+
+      await this.rewritePositions(transaction, remainingBlocks);
+
+      return true;
     });
-
-    await this.prisma.$transaction(
-      blocks.map((block, index) =>
-        this.prisma.cardBlock.update({
-          where: {
-            id: block.id,
-          },
-          data: {
-            position: index,
-          },
-        }),
-      ),
-    );
   }
 
   async move(
@@ -126,45 +151,76 @@ export class PrismaCardBlocksRepository extends CardBlocksRepository {
     blockId: string,
     position: number,
   ): Promise<CardBlock | null> {
-    const blocks = await this.prisma.cardBlock.findMany({
-      where: {
-        cardId,
-      },
-      orderBy: {
-        position: 'asc',
-      },
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockCard(transaction, cardId);
+
+      const blocks = await transaction.cardBlock.findMany({
+        where: {
+          cardId,
+        },
+        orderBy: {
+          position: 'asc',
+        },
+      });
+
+      const currentIndex = blocks.findIndex((block) => block.id === blockId);
+
+      if (currentIndex === -1) {
+        return null;
+      }
+
+      const [movedBlock] = blocks.splice(currentIndex, 1);
+      const targetPosition = Math.min(position, blocks.length);
+
+      blocks.splice(targetPosition, 0, movedBlock);
+
+      await this.rewritePositions(transaction, blocks);
+
+      const updatedBlock = await transaction.cardBlock.findUnique({
+        where: {
+          id: blockId,
+        },
+      });
+
+      return updatedBlock ? CardBlockMapper.toDomain(updatedBlock) : null;
     });
+  }
 
-    const currentIndex = blocks.findIndex((block) => block.id === blockId);
+  private async lockCard(
+    transaction: Prisma.TransactionClient,
+    cardId: string,
+  ): Promise<void> {
+    await transaction.$executeRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtextextended(${cardId}, 0)
+      )
+    `;
+  }
 
-    if (currentIndex === -1) {
-      return null;
+  private async rewritePositions(
+    transaction: Prisma.TransactionClient,
+    blocks: PrismaCardBlock[],
+  ): Promise<void> {
+    for (const [index, block] of blocks.entries()) {
+      await transaction.cardBlock.update({
+        where: {
+          id: block.id,
+        },
+        data: {
+          position: -(index + 1),
+        },
+      });
     }
 
-    const [movedBlock] = blocks.splice(currentIndex, 1);
-    const targetPosition = Math.min(position, blocks.length);
-
-    blocks.splice(targetPosition, 0, movedBlock);
-
-    const updatedBlocks = await this.prisma.$transaction(
-      blocks.map((block, index) =>
-        this.prisma.cardBlock.update({
-          where: {
-            id: block.id,
-          },
-          data: {
-            position: index,
-          },
-        }),
-      ),
-    );
-
-    const updatedMovedBlock = updatedBlocks.find(
-      (block) => block.id === blockId,
-    );
-
-    return updatedMovedBlock
-      ? CardBlockMapper.toDomain(updatedMovedBlock)
-      : null;
+    for (const [index, block] of blocks.entries()) {
+      await transaction.cardBlock.update({
+        where: {
+          id: block.id,
+        },
+        data: {
+          position: index,
+        },
+      });
+    }
   }
 }

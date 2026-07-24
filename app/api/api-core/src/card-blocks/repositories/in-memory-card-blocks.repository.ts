@@ -12,12 +12,28 @@ import {
 export class InMemoryCardBlocksRepository extends CardBlocksRepository {
   private readonly blocks: CardBlock[] = [];
 
-  create(data: CreateCardBlockData): Promise<CardBlock> {
+  createAtEnd(
+    data: CreateCardBlockData,
+    maxBlocks: number,
+  ): Promise<CardBlock | null> {
+    const cardBlocks = this.blocks.filter(
+      (block) => block.cardId === data.cardId,
+    );
+
+    if (cardBlocks.length >= maxBlocks) {
+      return Promise.resolve(null);
+    }
+
+    const position =
+      cardBlocks.length === 0
+        ? 0
+        : Math.max(...cardBlocks.map((block) => block.position)) + 1;
+
     const block: CardBlock = {
       id: randomUUID(),
       cardId: data.cardId,
       type: data.type,
-      position: data.position,
+      position,
       data: data.data,
     };
 
@@ -52,24 +68,24 @@ export class InMemoryCardBlocksRepository extends CardBlocksRepository {
     return Promise.resolve(block);
   }
 
-  remove(id: string): Promise<boolean> {
-    const index = this.blocks.findIndex((block) => block.id === id);
+  async removeAndNormalize(cardId: string, blockId: string): Promise<boolean> {
+    const index = this.blocks.findIndex(
+      (block) => block.id === blockId && block.cardId === cardId,
+    );
 
     if (index === -1) {
-      return Promise.resolve(false);
+      return false;
     }
 
     this.blocks.splice(index, 1);
 
-    return Promise.resolve(true);
-  }
+    const cardBlocks = await this.findByCardId(cardId);
 
-  async normalizePositions(cardId: string): Promise<void> {
-    const blocks = await this.findByCardId(cardId);
-
-    blocks.forEach((block, index) => {
-      block.position = index;
+    cardBlocks.forEach((block, position) => {
+      block.position = position;
     });
+
+    return true;
   }
 
   async move(

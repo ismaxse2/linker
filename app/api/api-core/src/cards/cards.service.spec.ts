@@ -126,15 +126,19 @@ describe('CardsService', () => {
       name: 'Первая',
     });
 
-    await cardBlocksRepository.create({
-      cardId: createdCard.id,
-      type: CardBlockType.TEXT,
-      position: 0,
-      data: {
-        text: 'Обо мне',
-        variant: TextBlockVariant.BODY,
+    const createdBlock = await cardBlocksRepository.createAtEnd(
+      {
+        cardId: createdCard.id,
+        type: CardBlockType.TEXT,
+        data: {
+          text: 'Обо мне',
+          variant: TextBlockVariant.BODY,
+        },
       },
-    });
+      50,
+    );
+
+    expect(createdBlock).not.toBeNull();
 
     const foundCard = await service.findByPublicId(createdCard.publicId);
 

@@ -379,4 +379,36 @@ describe('CardBlocksService', () => {
 
     expect(blocks.map((block) => block.position)).toEqual([0, 1, 2]);
   });
+
+  it('rejects creating more than fifty blocks in one card', async () => {
+    const card = await cardsRepository.create({
+      userId: 'user-1',
+      name: 'Моя карточка',
+      publicId: 'public-id',
+    });
+
+    for (let index = 0; index < 50; index += 1) {
+      await service.create(card.id, 'user-1', {
+        type: CardBlockType.TEXT,
+        data: {
+          text: `Блок ${index + 1}`,
+          variant: TextBlockVariant.BODY,
+        },
+      });
+    }
+
+    await expect(
+      service.create(card.id, 'user-1', {
+        type: CardBlockType.TEXT,
+        data: {
+          text: 'Лишний блок',
+          variant: TextBlockVariant.BODY,
+        },
+      }),
+    ).rejects.toThrow('Card has reached the maximum number of blocks allowed');
+
+    const blocks = await cardBlocksRepository.findByCardId(card.id);
+
+    expect(blocks).toHaveLength(50);
+  });
 });
