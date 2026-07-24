@@ -1,3 +1,4 @@
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import {
   plainToInstance,
   Transform,
@@ -35,10 +36,35 @@ function transformCardBlockData({ value, obj }: TransformFnParams): unknown {
   }
 }
 
+@ApiExtraModels(TextBlockDataDto, ButtonBlockDataDto, DividerBlockDataDto)
 export class CreateCardBlockDto {
+  @ApiProperty({
+    description: 'Block type',
+    enum: CardBlockType,
+    enumName: 'CardBlockType',
+    example: CardBlockType.TEXT,
+  })
   @IsEnum(CardBlockType)
   type!: CardBlockType;
 
+  @ApiProperty({
+    description: 'Block data. Structure depends on the block type.',
+    oneOf: [
+      {
+        $ref: getSchemaPath(TextBlockDataDto),
+      },
+      {
+        $ref: getSchemaPath(ButtonBlockDataDto),
+      },
+      {
+        $ref: getSchemaPath(DividerBlockDataDto),
+      },
+    ],
+    example: {
+      text: 'About me',
+      variant: 'BODY',
+    },
+  })
   @IsDefined()
   @IsObject()
   @Transform(transformCardBlockData)

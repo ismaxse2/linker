@@ -314,7 +314,7 @@ describe('AuthController', () => {
           httpOnly: false,
           secure: process.env.NODE_ENV === 'production',
           sameSite: 'lax',
-          path: '/auth',
+          path: '/',
           maxAge: 30 * 24 * 60 * 60 * 1000,
         },
       );
@@ -462,7 +462,7 @@ describe('AuthController', () => {
         httpOnly: false,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
-        path: '/auth',
+        path: '/',
       });
 
       expect(responseMock.clearCookie).toHaveBeenCalledTimes(2);
@@ -502,7 +502,7 @@ describe('AuthController', () => {
         httpOnly: false,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
-        path: '/auth',
+        path: '/',
       });
 
       expect(responseMock.clearCookie).toHaveBeenCalledTimes(2);
@@ -543,7 +543,7 @@ describe('AuthController', () => {
           httpOnly: false,
           secure: process.env.NODE_ENV === 'production',
           sameSite: 'lax',
-          path: '/auth',
+          path: '/',
           maxAge: 30 * 24 * 60 * 60 * 1000,
         },
       );
