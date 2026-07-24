@@ -7,8 +7,10 @@ import {
   MaxLength,
 } from 'class-validator';
 
-import { ButtonIcon, ButtonType } from '../entities/card-block-data.types';
 import { trimString } from '../../common/transforms/trim-string.transform';
+import { ButtonIcon, ButtonType } from '../entities/card-block-data.types';
+import { IsValidButtonMessage } from '../validators/is-valid-button-message.validator';
+import { IsValidButtonValue } from '../validators/is-valid-button-value.validator';
 
 export class ButtonBlockDataDto {
   @IsEnum(ButtonType)
@@ -30,12 +32,11 @@ export class ButtonBlockDataDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(1000)
+  @IsValidButtonValue()
   value!: string;
 
-  @IsOptional()
   @Transform(trimString)
-  @IsString()
-  @MaxLength(1000)
+  @IsValidButtonMessage()
   message?: string;
 
   @IsOptional()

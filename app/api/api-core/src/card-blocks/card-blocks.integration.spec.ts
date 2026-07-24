@@ -11,6 +11,7 @@ import { setupApp } from '../app.setup';
 import { PasswordHasherService } from '../auth/password/password-hasher.service';
 import { TokenService } from '../auth/token/token.service';
 import {
+  ButtonType,
   DividerBlockVariant,
   TextBlockVariant,
 } from './entities/card-block-data.types';
@@ -876,6 +877,221 @@ describe('Card blocks (integration)', () => {
       expect(storedBlocks.map((block) => block.position)).toEqual(
         Array.from({ length: 50 }, (_, position) => position),
       );
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should create email button with optional message', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка с email-кнопкой');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.EMAIL,
+            title: 'Написать мне',
+            value: 'contact@example.com',
+            message: 'Здравствуйте! Хочу обсудить сотрудничество.',
+          },
+        });
+
+      expect(response.status).toBe(201);
+
+      expect(response.body).toEqual(
+        expect.objectContaining({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.EMAIL,
+            title: 'Написать мне',
+            value: 'contact@example.com',
+            message: 'Здравствуйте! Хочу обсудить сотрудничество.',
+          },
+        }),
+      );
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should reject email button with invalid email address', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.EMAIL,
+            title: 'Написать',
+            value: 'not-an-email',
+          },
+        });
+
+      expect(response.status).toBe(400);
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should reject message for URL button', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.URL,
+            title: 'Открыть сайт',
+            value: 'https://example.com',
+            message: 'Это поле нельзя передавать',
+          },
+        });
+
+      expect(response.status).toBe(400);
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should reject message for phone button', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.PHONE,
+            title: 'Позвонить',
+            value: '+7 999 123-45-67',
+            message: 'Это поле нельзя передавать',
+          },
+        });
+
+      expect(response.status).toBe(400);
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should reject URL button without HTTP protocol', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.BUTTON,
+          data: {
+            buttonType: ButtonType.URL,
+            title: 'Открыть сайт',
+            value: 'example.com',
+          },
+        });
+
+      expect(response.status).toBe(400);
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should require text for LINE_WITH_TEXT divider', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.DIVIDER,
+          data: {
+            variant: DividerBlockVariant.LINE_WITH_TEXT,
+          },
+        });
+
+      expect(response.status).toBe(400);
+    } finally {
+      await deleteUserByEmail(firstUserData.email);
+    }
+  });
+
+  it('should reject text for LINE divider', async () => {
+    const user = await createUser(firstUserData.email, firstUserData.password);
+
+    const card = await createCard(user.id, 'Карточка');
+
+    const accessToken = await tokenService.createAccessToken(
+      user.id,
+      user.email,
+    );
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/cards/${card.id}/blocks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          type: CardBlockType.DIVIDER,
+          data: {
+            variant: DividerBlockVariant.LINE,
+            text: 'Лишний текст',
+          },
+        });
+
+      expect(response.status).toBe(400);
     } finally {
       await deleteUserByEmail(firstUserData.email);
     }
