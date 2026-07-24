@@ -16,6 +16,10 @@ export class UsersService {
     return this.usersRepository.findByEmail(normalizedEmail);
   }
 
+  async findById(userId: string): Promise<User | null> {
+    return this.usersRepository.findById(userId);
+  }
+
   async create(data: CreateUserData): Promise<User> {
     const normalizedEmail = this.normalizeEmail(data.email);
 

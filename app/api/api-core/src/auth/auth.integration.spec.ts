@@ -18,6 +18,7 @@ import { PendingRegistrationService } from './registration/pending-registration.
 import { TwoFactorChallengeService } from './two-factor/two-factor-challenge.service';
 import { PasswordResetChallengeService } from './password-reset/password-reset-challenge.service';
 import { TwoFactorSettingsChallengeService } from './two-factor/two-factor-settings-challenge.service';
+import { TokenService } from './token/token.service';
 
 type LoginResponse = {
   requiresTwoFactor: false;
@@ -59,6 +60,7 @@ describe('Auth (integration)', () => {
   let twoFactorChallengeService: TwoFactorChallengeService;
   let passwordResetChallengeService: PasswordResetChallengeService;
   let twoFactorSettingsChallengeService: TwoFactorSettingsChallengeService;
+  let tokenService: TokenService;
 
   const testUser = {
     email: 'auth-e2e@example.com',
@@ -112,6 +114,7 @@ describe('Auth (integration)', () => {
     twoFactorSettingsChallengeService = app.get(
       TwoFactorSettingsChallengeService,
     );
+    tokenService = app.get(TokenService);
 
     await deleteTestUser();
     await deleteUserByEmail(registrationUser.email);
@@ -2032,6 +2035,91 @@ describe('Auth (integration)', () => {
 
         await deleteOtpCooldown('two-factor-settings-disable', user.id);
       }
+    });
+  });
+
+  describe('GET /auth/me database validation', () => {
+    it('should return current database email instead of JWT email', async () => {
+      const originalEmail = `me-original-${testRunId}@example.com`;
+
+      const updatedEmail = `me-updated-${testRunId}@example.com`;
+
+      const passwordHash =
+        await passwordHasherService.hash('StrongPassword123!');
+
+      const user = await prismaService.user.create({
+        data: {
+          email: originalEmail,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      try {
+        const accessToken = await tokenService.createAccessToken(
+          user.id,
+          originalEmail,
+        );
+
+        await prismaService.user.update({
+          where: {
+            id: user.id,
+          },
+          data: {
+            email: updatedEmail,
+          },
+        });
+
+        const response = await request(app.getHttpServer())
+          .get('/auth/me')
+          .set('Authorization', `Bearer ${accessToken}`);
+
+        expect(response.status).toBe(200);
+
+        const responseBody = response.body as {
+          id: string;
+          email: string;
+        };
+
+        expect(responseBody).toEqual({
+          id: user.id,
+          email: updatedEmail,
+        });
+
+        expect(responseBody.email).not.toBe(originalEmail);
+      } finally {
+        await deleteUserByEmail(originalEmail);
+        await deleteUserByEmail(updatedEmail);
+      }
+    });
+
+    it('should reject valid JWT when user no longer exists', async () => {
+      const email = `me-deleted-${testRunId}@example.com`;
+
+      const passwordHash =
+        await passwordHasherService.hash('StrongPassword123!');
+
+      const user = await prismaService.user.create({
+        data: {
+          email,
+          passwordHash,
+          twoFactorEnabled: false,
+        },
+      });
+
+      const accessToken = await tokenService.createAccessToken(user.id, email);
+
+      await prismaService.user.delete({
+        where: {
+          id: user.id,
+        },
+      });
+
+      const response = await request(app.getHttpServer())
+        .get('/auth/me')
+        .set('Authorization', `Bearer ${accessToken}`);
+
+      expect(response.status).toBe(401);
     });
   });
 

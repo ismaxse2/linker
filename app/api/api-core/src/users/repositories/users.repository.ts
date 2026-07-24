@@ -6,6 +6,8 @@ export type CreateUserData = {
 };
 
 export abstract class UsersRepository {
+  abstract findById(userId: string): Promise<User | null>;
+
   abstract findByEmail(email: string): Promise<User | null>;
 
   abstract create(data: CreateUserData): Promise<User>;
