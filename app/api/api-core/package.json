@@ -92,12 +92,20 @@
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.(t|j)s",
+      "!**/*.spec.ts",
+      "!**/*.integration.spec.ts",
+      "!**/*.module.ts",
+      "!main.ts",
+      "!swagger.setup.ts",
+      "!generated/**"
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node",
     "testPathIgnorePatterns": [
-      "\\.integration\\.spec\\.ts$"
+      "\\.integration\\.spec\\.ts$",
+      "/node_modules/",
+      "/src/generated/"
     ]
   }
 }
