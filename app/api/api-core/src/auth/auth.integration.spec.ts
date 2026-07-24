@@ -13,6 +13,7 @@ import { SessionService } from './session/session.service';
 import { MailService } from '../mail/mail.service';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
+import { RedisService } from '../redis/redis.service';
 
 type LoginResponse = {
   requiresTwoFactor: false;
@@ -49,6 +50,7 @@ describe('Auth (integration)', () => {
   let sessionService: SessionService;
   let authenticatedLoginResponse: SupertestResponse;
   let authService: AuthService;
+  let redisService: RedisService;
 
   const testUser = {
     email: 'auth-e2e@example.com',
@@ -68,6 +70,11 @@ describe('Auth (integration)', () => {
     email: `password-reset-${testRunId}@example.com`,
     oldPassword: 'OldStrongPassword123!',
     newPassword: 'NewStrongPassword123!',
+  };
+
+  const registrationResendUser = {
+    email: `registration-resend-${testRunId}@example.com`,
+    password: 'StrongPassword123!',
   };
 
   beforeAll(async () => {
@@ -90,10 +97,12 @@ describe('Auth (integration)', () => {
     passwordHasherService = app.get(PasswordHasherService);
     sessionService = app.get(SessionService);
     authService = app.get(AuthService);
+    redisService = app.get(RedisService);
 
     await deleteTestUser();
     await deleteUserByEmail(registrationUser.email);
     await deleteUserByEmail(repeatedRegistrationEmail);
+    await deleteUserByEmail(registrationResendUser.email);
 
     const passwordHash = await passwordHasherService.hash(testUser.password);
 
@@ -125,6 +134,7 @@ describe('Auth (integration)', () => {
     await deleteUserByEmail(registrationUser.email);
     await deleteUserByEmail(repeatedRegistrationEmail);
     await deleteUserByEmail(passwordResetUser.email);
+    await deleteUserByEmail(registrationResendUser.email);
     await app.close();
   });
 
@@ -744,6 +754,256 @@ describe('Auth (integration)', () => {
     });
   });
 
+  describe('registration OTP resend', () => {
+    it('should replace old registration OTP with a new code', async () => {
+      await deleteUserByEmail(registrationResendUser.email);
+
+      await deleteOtpCooldown('registration', registrationResendUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      await authService.startRegistration({
+        email: registrationResendUser.email,
+        password: registrationResendUser.password,
+      });
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+      const oldCode = extractOtpFromLastMail();
+
+      await deleteOtpCooldown('registration', registrationResendUser.email);
+
+      mailServiceMock.sendMail.mockClear();
+
+      const resendResponse = await request(app.getHttpServer())
+        .post('/auth/register/resend')
+        .send({
+          email: registrationResendUser.email,
+        });
+
+      expect(resendResponse.status).toBe(204);
+
+      expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+      const newCode = extractOtpFromLastMail();
+
+      const oldCodeResponse = await request(app.getHttpServer())
+        .post('/auth/register/verify')
+        .send({
+          email: registrationResendUser.email,
+          code: oldCode,
+        });
+
+      expect(oldCodeResponse.status).toBe(401);
+
+      const newCodeResponse = await request(app.getHttpServer())
+        .post('/auth/register/verify')
+        .send({
+          email: registrationResendUser.email,
+          code: newCode,
+        });
+
+      expect(newCodeResponse.status).toBe(201);
+
+      expect(newCodeResponse.body).toEqual({
+        id: expect.any(String),
+        email: registrationResendUser.email,
+        twoFactorEnabled: false,
+        createdAt: expect.any(String),
+      });
+    });
+  });
+
+  describe('two-factor login OTP resend', () => {
+    it('should replace old login OTP with a new code', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: true,
+        },
+      });
+
+      await deleteOtpCooldown('two-factor-auth', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const loginResult = await authService.login(
+          testUser.email,
+          testUser.password,
+        );
+
+        expect(loginResult.requiresTwoFactor).toBe(true);
+
+        if (!loginResult.requiresTwoFactor) {
+          throw new Error(
+            'Test user did not require two-factor authentication',
+          );
+        }
+
+        const oldCode = extractOtpFromLastMail();
+
+        await deleteOtpCooldown('two-factor-auth', user.id);
+
+        mailServiceMock.sendMail.mockClear();
+
+        const resendResponse = await request(app.getHttpServer())
+          .post('/auth/login/2fa/resend')
+          .send({
+            challengeId: loginResult.challengeId,
+          });
+
+        expect(resendResponse.status).toBe(204);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const newCode = extractOtpFromLastMail();
+
+        expect(newCode).not.toBe(oldCode);
+
+        const oldCodeResponse = await request(app.getHttpServer())
+          .post('/auth/login/2fa/verify')
+          .send({
+            challengeId: loginResult.challengeId,
+            code: oldCode,
+          });
+
+        expect(oldCodeResponse.status).toBe(401);
+
+        const newCodeResponse = await request(app.getHttpServer())
+          .post('/auth/login/2fa/verify')
+          .send({
+            challengeId: loginResult.challengeId,
+            code: newCode,
+          });
+
+        expect(newCodeResponse.status).toBe(200);
+
+        expect(newCodeResponse.body).toEqual({
+          accessToken: expect.any(String),
+        });
+
+        const cookies = getResponseCookies(newCodeResponse.headers);
+
+        expect(
+          cookies.some((cookie) => cookie.startsWith('refreshToken=')),
+        ).toBe(true);
+
+        expect(cookies.some((cookie) => cookie.startsWith('csrfToken='))).toBe(
+          true,
+        );
+      } finally {
+        await prismaService.user.update({
+          where: {
+            email: testUser.email,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-auth', user.id);
+      }
+    });
+  });
+
+  describe('two-factor settings OTP resend', () => {
+    it('should replace old settings OTP with a new code', async () => {
+      const user = await prismaService.user.update({
+        where: {
+          email: testUser.email,
+        },
+        data: {
+          twoFactorEnabled: false,
+        },
+      });
+
+      const loginBody = authenticatedLoginResponse.body as LoginResponse;
+
+      await deleteOtpCooldown('two-factor-settings-enable', user.id);
+
+      mailServiceMock.sendMail.mockClear();
+
+      try {
+        const startResponse = await request(app.getHttpServer())
+          .post('/auth/2fa/enable/start')
+          .set('Authorization', `Bearer ${loginBody.accessToken}`);
+
+        expect(startResponse.status).toBe(200);
+
+        expect(startResponse.body).toEqual({
+          challengeId: expect.any(String),
+        });
+
+        const startBody = startResponse.body as {
+          challengeId: string;
+        };
+
+        const oldCode = extractOtpFromLastMail();
+
+        await deleteOtpCooldown('two-factor-settings-enable', user.id);
+
+        mailServiceMock.sendMail.mockClear();
+
+        const resendResponse = await request(app.getHttpServer())
+          .post('/auth/2fa/settings/resend')
+          .set('Authorization', `Bearer ${loginBody.accessToken}`)
+          .send({
+            challengeId: startBody.challengeId,
+          });
+
+        expect(resendResponse.status).toBe(204);
+
+        expect(mailServiceMock.sendMail).toHaveBeenCalledTimes(1);
+
+        const newCode = extractOtpFromLastMail();
+
+        expect(newCode).not.toBe(oldCode);
+
+        const oldCodeResponse = await request(app.getHttpServer())
+          .post('/auth/2fa/enable/confirm')
+          .set('Authorization', `Bearer ${loginBody.accessToken}`)
+          .send({
+            challengeId: startBody.challengeId,
+            code: oldCode,
+          });
+
+        expect(oldCodeResponse.status).toBe(401);
+
+        const newCodeResponse = await request(app.getHttpServer())
+          .post('/auth/2fa/enable/confirm')
+          .set('Authorization', `Bearer ${loginBody.accessToken}`)
+          .send({
+            challengeId: startBody.challengeId,
+            code: newCode,
+          });
+
+        expect(newCodeResponse.status).toBe(204);
+
+        const enabledUser = await prismaService.user.findUniqueOrThrow({
+          where: {
+            email: testUser.email,
+          },
+        });
+
+        expect(enabledUser.twoFactorEnabled).toBe(true);
+      } finally {
+        await prismaService.user.update({
+          where: {
+            email: testUser.email,
+          },
+          data: {
+            twoFactorEnabled: false,
+          },
+        });
+
+        await deleteOtpCooldown('two-factor-settings-enable', user.id);
+      }
+    });
+  });
+
   async function login(): Promise<SupertestResponse> {
     return request(app.getHttpServer()).post('/auth/login').send({
       email: testUser.email,
@@ -773,6 +1033,17 @@ describe('Auth (integration)', () => {
         id: user.id,
       },
     });
+  }
+
+  async function deleteOtpCooldown(
+    purpose: string,
+    identifier: string,
+  ): Promise<void> {
+    const normalizedIdentifier = identifier.trim().toLowerCase();
+
+    await redisService.delete(
+      `otp:${purpose}:${normalizedIdentifier}:cooldown`,
+    );
   }
 });
 
