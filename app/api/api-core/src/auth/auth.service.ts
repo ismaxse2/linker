@@ -68,6 +68,11 @@ type CompleteLoginResult = {
   refreshToken: string;
 };
 
+type CompleteRegistrationResult = {
+  accessToken: string;
+  refreshToken: string;
+};
+
 type StartEmailChangeResult = {
   challengeId: string;
   step: 'verify-current-email' | 'verify-new-email';
@@ -121,7 +126,9 @@ export class AuthService {
     });
   }
 
-  async verifyRegistration(data: VerifyRegistrationData): Promise<User> {
+  async verifyRegistration(
+    data: VerifyRegistrationData,
+  ): Promise<CompleteRegistrationResult> {
     const email = this.normalizeEmail(data.email);
 
     const existingUser = await this.usersService.findByEmail(email);
@@ -152,9 +159,22 @@ export class AuthService {
       passwordHash: pendingRegistration.passwordHash,
     });
 
+    const sessionId = await this.sessionService.create({
+      userId: user.id,
+      email: user.email,
+    });
+
+    const [accessToken, refreshToken] = await Promise.all([
+      this.tokenService.createAccessToken(user.id, user.email),
+      this.tokenService.createRefreshToken(user.id, sessionId),
+    ]);
+
     await this.pendingRegistrationService.delete(email);
 
-    return user;
+    return {
+      accessToken,
+      refreshToken,
+    };
   }
 
   async resendRegistrationOtp(data: ResendRegistrationOtpData): Promise<void> {

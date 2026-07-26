@@ -132,8 +132,8 @@ export class AuthController {
     description: 'Verifies the registration OTP and creates the user account.',
   })
   @ApiCreatedResponse({
-    description: 'User registered successfully',
-    type: RegisteredUserResponseDto,
+    description: 'User registered and authenticated successfully',
+    type: AccessTokenResponseDto,
   })
   @ApiBadRequestResponse({
     description:
@@ -147,14 +147,14 @@ export class AuthController {
   })
   async verifyRegistration(
     @Body() dto: VerifyRegistrationDto,
-  ): Promise<RegisteredUserResponseDto> {
-    const user = await this.authService.verifyRegistration(dto);
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<AccessTokenResponseDto> {
+    const result = await this.authService.verifyRegistration(dto);
+
+    this.setAuthCookies(response, result.refreshToken);
 
     return {
-      id: user.id,
-      email: user.email,
-      twoFactorEnabled: user.twoFactorEnabled,
-      createdAt: user.createdAt,
+      accessToken: result.accessToken,
     };
   }
 

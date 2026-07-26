@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { Response } from 'express';
-import { User } from '../users/entities/user.entity';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthenticatedUser } from './jwt/jwt.strategy';
@@ -13,8 +12,12 @@ describe('AuthController', () => {
     startRegistration:
       jest.fn<(data: { email: string; password: string }) => Promise<void>>(),
 
-    verifyRegistration:
-      jest.fn<(data: { email: string; code: string }) => Promise<User>>(),
+    verifyRegistration: jest.fn<
+      (dto: { email: string; code: string }) => Promise<{
+        accessToken: string;
+        refreshToken: string;
+      }>
+    >(),
 
     resendRegistrationOtp:
       jest.fn<(data: { email: string }) => Promise<void>>(),
@@ -226,37 +229,52 @@ describe('AuthController', () => {
   });
 
   describe('verifyRegistration', () => {
-    it('should verify registration and return safe user data', async () => {
-      const createdUser: User = {
-        id: 'user-id',
-        email: 'user@example.com',
-        passwordHash: 'hashed-password',
-        twoFactorEnabled: false,
-        createdAt: new Date('2026-07-19T13:14:41.355Z'),
-        updatedAt: new Date('2026-07-19T13:14:41.355Z'),
+    it('should verify registration, set auth cookies and return access token', async () => {
+      const response = {
+        cookie: jest.fn(),
       };
 
-      authServiceMock.verifyRegistration.mockResolvedValue(createdUser);
-
-      const result = await controller.verifyRegistration({
-        email: 'user@example.com',
-        code: '020149',
+      authServiceMock.verifyRegistration.mockResolvedValue({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
       });
+
+      const result = await controller.verifyRegistration(
+        {
+          email: 'user@example.com',
+          code: '020149',
+        },
+        response as never,
+      );
 
       expect(authServiceMock.verifyRegistration).toHaveBeenCalledWith({
         email: 'user@example.com',
         code: '020149',
       });
 
-      expect(result).toEqual({
-        id: 'user-id',
-        email: 'user@example.com',
-        twoFactorEnabled: false,
-        createdAt: new Date('2026-07-19T13:14:41.355Z'),
-      });
+      expect(response.cookie).toHaveBeenCalledWith(
+        'refreshToken',
+        'refresh-token',
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/auth',
+        }),
+      );
 
-      expect(result).not.toHaveProperty('passwordHash');
-      expect(result).not.toHaveProperty('updatedAt');
+      expect(response.cookie).toHaveBeenCalledWith(
+        'csrfToken',
+        expect.any(String),
+        expect.objectContaining({
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+        }),
+      );
+
+      expect(result).toEqual({
+        accessToken: 'access-token',
+      });
     });
   });
 

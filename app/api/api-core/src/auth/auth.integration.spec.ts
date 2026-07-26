@@ -588,11 +588,15 @@ describe('Auth (integration)', () => {
       expect(verifyResponse.status).toBe(201);
 
       expect(verifyResponse.body).toEqual({
-        id: expect.any(String),
-        email: registrationUser.email,
-        twoFactorEnabled: false,
-        createdAt: expect.any(String),
+        accessToken: expect.any(String),
       });
+
+      expect(verifyResponse.headers['set-cookie']).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('refreshToken='),
+          expect.stringContaining('csrfToken='),
+        ]),
+      );
 
       const createdUser = await prismaService.user.findUnique({
         where: {
@@ -823,11 +827,15 @@ describe('Auth (integration)', () => {
       expect(newCodeResponse.status).toBe(201);
 
       expect(newCodeResponse.body).toEqual({
-        id: expect.any(String),
-        email: registrationResendUser.email,
-        twoFactorEnabled: false,
-        createdAt: expect.any(String),
+        accessToken: expect.any(String),
       });
+
+      expect(newCodeResponse.headers['set-cookie']).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('refreshToken='),
+          expect.stringContaining('csrfToken='),
+        ]),
+      );
     });
   });
 

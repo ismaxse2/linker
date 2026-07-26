@@ -439,7 +439,10 @@ describe('AuthService', () => {
         'user@example.com',
       );
 
-      expect(result).toEqual(createdUser);
+      expect(result).toEqual({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+      });
     });
 
     it('should throw ConflictException when user already exists', async () => {
