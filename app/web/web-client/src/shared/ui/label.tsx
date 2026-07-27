@@ -1,0 +1,17 @@
+import type { LabelHTMLAttributes } from 'react';
+
+import { cn } from '@/shared/lib';
+
+export type LabelProps = LabelHTMLAttributes<HTMLLabelElement>;
+
+export function Label({ className, ...props }: LabelProps) {
+  return (
+    <label
+      className={cn(
+        'block text-sm font-medium text-[var(--label-text)]',
+        className,
+      )}
+      {...props}
+    />
+  );
+}

@@ -8,6 +8,8 @@ Users can create a personal card, add contact information and other content bloc
 
 The following services are used in the local environment:
 
+- a NestJS backend — `http://localhost:3000`;
+- a Next.js frontend — `http://localhost:3001`;
 - PostgreSQL — `localhost:5432`;
 - Redis — `localhost:6379`;
 - MinIO API — `localhost:9000`;
@@ -32,14 +34,22 @@ For local development, email messages are sent through MailHog.
 
 ```text
 app/
-└── api/
-    └── api-core/    # NestJS backend
+├── api/
+│   └── api-core/       # NestJS backend
+└── web/
+    └── web-client/     # Next.js frontend
 ```
 
 Backend documentation:
 
 ```text
 app/api/api-core/README.md
+```
+
+Frontend documentation:
+
+```text
+app/web/web-client/README.md
 ```
 
 ## Installation and Launch
@@ -50,6 +60,15 @@ Prepare the backend:
 cd app/api/api-core
 npm install
 cp .env.example .env
+```
+
+Prepare the frontend:
+
+```bash
+cd app/web/web-client
+npm install
+cp .env.example .env
+npm run dev
 ```
 
 Start the required services from the project root:
