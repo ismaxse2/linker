@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 
 import { useAuth } from '@/features/auth/session';
 import { getCards } from '@/entities/card';
+import { getLastOpenedCard } from '@/entities/card/lib/last-opened-card';
 import { ApiError } from '@/shared/api';
 
 export default function CardsPage() {
@@ -33,7 +34,7 @@ export default function CardsPage() {
           return;
         }
 
-        router.replace(`/cards/${cards[0].id}`);
+        router.replace(`/cards/${getLastOpenedCard(user!.id, cards)}`);
       } catch (requestError: unknown) {
         if (isCancelled) {
           return;
@@ -56,7 +57,7 @@ export default function CardsPage() {
 
   if (error) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-6">
+      <main className="flex min-h-full items-center justify-center px-6">
         <section className="text-center">
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
             Could not open your cards
@@ -79,7 +80,7 @@ export default function CardsPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center">
+    <main className="flex min-h-full items-center justify-center">
       <p className="text-sm text-[var(--text-muted)]">Loading cards…</p>
     </main>
   );

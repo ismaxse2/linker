@@ -16,7 +16,7 @@ export default async function SetupCardPage({ params }: SetupCardPageProps) {
   const { cardId } = await params;
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-6 py-10">
+    <main className="flex min-h-full items-center justify-center px-6 py-10">
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <h1 className="mt-2 text-3xl font-semibold text-[var(--text-primary)]">

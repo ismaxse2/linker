@@ -7,6 +7,7 @@ import { AvatarCropDialog } from './avatar-crop-dialog';
 
 type AvatarPickerProps = {
   value?: File;
+  avatarUrl?: string | null;
   disabled?: boolean;
   maxSize?: number;
   onChange: (file?: File) => void;
@@ -17,6 +18,7 @@ const DEFAULT_MAX_SIZE = 5 * 1024 * 1024;
 
 export function CardAvatarPicker({
   value,
+  avatarUrl,
   disabled = false,
   maxSize = DEFAULT_MAX_SIZE,
   onChange,
@@ -33,6 +35,8 @@ export function CardAvatarPicker({
 
     return URL.createObjectURL(value);
   }, [value]);
+
+  const imageUrl = previewUrl ?? avatarUrl;
 
   const sourceImageUrl = useMemo(() => {
     if (!sourceImage) {
@@ -120,7 +124,9 @@ export function CardAvatarPicker({
           <button
             type="button"
             disabled={disabled}
-            aria-label={value ? 'Change profile image' : 'Choose profile image'}
+            aria-label={
+              imageUrl ? 'Change profile image' : 'Choose profile image'
+            }
             className={[
               'group relative flex size-32 items-center justify-center',
               'overflow-hidden rounded-full border',
@@ -134,9 +140,9 @@ export function CardAvatarPicker({
               fileInputRef.current?.click();
             }}
           >
-            {previewUrl ? (
+            {imageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={previewUrl} alt="" className="size-full object-cover" />
+              <img src={imageUrl} alt="" className="size-full object-cover" />
             ) : (
               <span className="px-3 text-center text-xs text-[var(--text-muted)]">
                 Add photo
@@ -154,7 +160,7 @@ export function CardAvatarPicker({
             ></span>
           </button>
 
-          {value ? (
+          {imageUrl ? (
             <button
               type="button"
               disabled={disabled}

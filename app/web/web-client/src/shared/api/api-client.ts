@@ -1,103 +1,68 @@
-import { env } from '@/shared/config/env';
-
-import { getAccessToken } from './access-token';
-import type { ApiErrorResponse, ApiRequestOptions } from './api.types';
+import {
+  getAccessToken,
+  getSessionGeneration,
+  invalidateSession,
+} from './access-token';
+import type { ApiRequestOptions } from './api.types';
 import { ApiError } from './api-error';
-import { getCookie } from './get-cookie';
+import { apiRequest } from './api-request';
+import { refreshAccessToken } from './refresh-access-token';
 
-const csrfProtectedPaths = ['/auth/refresh', '/auth/logout'];
-
-function getErrorMessage(
-  response: ApiErrorResponse | null,
-  fallback: string,
-): string {
-  if (!response?.message) {
-    return fallback;
-  }
-
-  if (Array.isArray(response.message)) {
-    return response.message.join(', ');
-  }
-
-  return response.message;
-}
-
-function shouldAttachCsrfToken(path: string, method: string): boolean {
-  return (
-    method !== 'GET' &&
-    method !== 'HEAD' &&
-    csrfProtectedPaths.some((protectedPath) => path.startsWith(protectedPath))
-  );
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  if (response.status === 204) {
-    return null;
-  }
-
-  const contentType = response.headers.get('content-type');
-
-  if (!contentType?.includes('application/json')) {
-    return response.text();
-  }
-
-  return response.json();
+function canRefresh(path: string) {
+  const pathname = path.split('?')[0];
+  return ![
+    '/auth/login',
+    '/auth/register',
+    '/auth/password-reset',
+    '/auth/refresh',
+    '/auth/logout',
+  ].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 export async function apiClient<T>(
   path: string,
   options: ApiRequestOptions = {},
 ): Promise<T> {
-  const headers = new Headers(options.headers);
-  const method = options.method?.toUpperCase() ?? 'GET';
-  const hasBody = options.body !== undefined;
-  const accessToken = getAccessToken();
+  const token = getAccessToken();
+  const generation = getSessionGeneration();
+  try {
+    return await apiRequest<T>(path, options);
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 401 &&
+      ['/auth/email-change/', '/auth/2fa/'].some((prefix) =>
+        path.startsWith(prefix),
+      ) &&
+      error.message !== 'Unauthorized'
+    )
+      throw error;
 
-  if (hasBody && !(options.body instanceof FormData)) {
-    headers.set('Content-Type', 'application/json');
-  }
-
-  headers.set('Accept', 'application/json');
-
-  if (accessToken) {
-    headers.set('Authorization', `Bearer ${accessToken}`);
-  }
-
-  if (shouldAttachCsrfToken(path, method)) {
-    const csrfToken = getCookie('csrfToken');
-
-    if (csrfToken) {
-      headers.set('x-csrf-token', csrfToken);
+    if (
+      !(error instanceof ApiError) ||
+      error.status !== 401 ||
+      !token ||
+      !canRefresh(path)
+    )
+      throw error;
+    options.signal?.throwIfAborted();
+    if (generation !== getSessionGeneration()) throw error;
+    if (getAccessToken() === token)
+      await refreshAccessToken(options.signal ?? undefined);
+    options.signal?.throwIfAborted();
+    if (generation !== getSessionGeneration() || !getAccessToken()) throw error;
+    const retriedToken = getAccessToken();
+    try {
+      return await apiRequest<T>(path, options);
+    } catch (retryError) {
+      if (
+        retryError instanceof ApiError &&
+        retryError.status === 401 &&
+        generation === getSessionGeneration() &&
+        getAccessToken() === retriedToken
+      )
+        invalidateSession();
+      throw retryError;
     }
   }
-
-  const response = await fetch(`${env.apiUrl}${path}`, {
-    ...options,
-    method,
-    headers,
-    credentials: 'include',
-    body:
-      options.body instanceof FormData
-        ? options.body
-        : hasBody
-          ? JSON.stringify(options.body)
-          : undefined,
-  });
-
-  const responseBody = await parseResponseBody(response);
-
-  if (!response.ok) {
-    const errorResponse =
-      typeof responseBody === 'object' && responseBody !== null
-        ? (responseBody as ApiErrorResponse)
-        : null;
-
-    throw new ApiError(
-      getErrorMessage(errorResponse, response.statusText),
-      response.status,
-      responseBody,
-    );
-  }
-
-  return responseBody as T;
 }

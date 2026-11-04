@@ -1,5 +1,16 @@
 import { apiClient } from '@/shared/api';
 
+export function renameCard(
+  cardId: string,
+  body: { name: string },
+): Promise<Card> {
+  return apiClient<Card>(`/cards/${cardId}`, { method: 'PATCH', body });
+}
+
+export function deleteCard(cardId: string): Promise<void> {
+  return apiClient<void>(`/cards/${cardId}`, { method: 'DELETE' });
+}
+
 import type {
   Card,
   CreateCardRequest,
@@ -39,5 +50,11 @@ export function updateCardAvatar(cardId: string, file: File): Promise<Card> {
   return apiClient<Card>(`/cards/${cardId}/avatar`, {
     method: 'PATCH',
     body: formData,
+  });
+}
+
+export function deleteCardAvatar(cardId: string): Promise<Card> {
+  return apiClient<Card>(`/cards/${cardId}/avatar`, {
+    method: 'DELETE',
   });
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { AuthProvider } from '@/features/auth/session';
@@ -10,6 +11,7 @@ type ProvidersProps = {
 };
 
 export function Providers({ children }: ProvidersProps) {
+  const pathname = usePathname();
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -28,7 +30,11 @@ export function Providers({ children }: ProvidersProps) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <AuthProvider>{children}</AuthProvider>
+      {pathname.startsWith('/c/') ? (
+        children
+      ) : (
+        <AuthProvider>{children}</AuthProvider>
+      )}
     </QueryClientProvider>
   );
 }

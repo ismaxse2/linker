@@ -11,6 +11,7 @@ export type AuthContextValue = {
   setSession: (accessToken: string) => Promise<void>;
   clearSession: () => void;
   logout: () => Promise<void>;
+  reloadUser: () => Promise<void>;
 };
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

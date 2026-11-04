@@ -2,7 +2,12 @@
 
 :root {
   --background: #ffffff;
+  --background-secondary: #f4f4f5;
   --foreground: #171717;
+  --motion-duration-enter: 220ms;
+  --motion-duration-exit: 160ms;
+  --motion-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   --text-primary: #18181b;
   --text-secondary: #52525b;
@@ -13,6 +18,7 @@
   --button-primary-background-hover: #3f3f46;
   --button-primary-text: #ffffff;
 
+  --button-ghost-background-hover: #e4e4e7;
   --button-secondary-background-hover: #f4f4f5;
   --button-secondary-border: #d4d4d8;
   --button-secondary-text: var(--text-primary);
@@ -48,4 +54,96 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-manrope), Arial, Helvetica, sans-serif;
+}
+
+.modal[data-state='opening'] {
+  animation: modal-enter var(--motion-duration-enter) var(--motion-ease-enter)
+    both;
+}
+
+.modal[data-state='closing'] {
+  animation: modal-exit var(--motion-duration-exit) var(--motion-ease-exit) both;
+}
+
+.modal[data-state='opening']::backdrop {
+  animation: modal-backdrop-enter var(--motion-duration-enter)
+    var(--motion-ease-enter) both;
+}
+
+.modal[data-state='closing']::backdrop {
+  animation: modal-backdrop-exit var(--motion-duration-exit)
+    var(--motion-ease-exit) both;
+}
+
+@keyframes modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes modal-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-backdrop-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal[data-state],
+  .modal[data-state]::backdrop {
+    animation: none;
+  }
+}
+
+.select-dropdown {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out,
+    display 120ms allow-discrete,
+    overlay 120ms allow-discrete;
+}
+.select-dropdown:popover-open {
+  opacity: 1;
+  transform: translateY(0);
+}
+@starting-style {
+  .select-dropdown:popover-open {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .select-dropdown {
+    transition: none;
+    transform: none;
+  }
 }

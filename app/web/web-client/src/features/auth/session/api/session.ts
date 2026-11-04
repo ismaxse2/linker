@@ -1,14 +1,14 @@
 import type { User } from '@/entities/user';
-import { apiClient } from '@/shared/api';
+import { apiClient, refreshAccessToken } from '@/shared/api';
 
 type RefreshResponse = {
   accessToken: string;
 };
 
-export function refreshSession(): Promise<RefreshResponse> {
-  return apiClient<RefreshResponse>('/auth/refresh', {
-    method: 'POST',
-  });
+export async function refreshSession(
+  signal?: AbortSignal,
+): Promise<RefreshResponse> {
+  return { accessToken: await refreshAccessToken(signal) };
 }
 
 export function getCurrentUser(): Promise<User> {
